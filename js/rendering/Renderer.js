@@ -554,12 +554,15 @@ export class Renderer {
     this.text('TIME', R, 44, { size: 10, color: PALETTE.muted, align: 'right', spacing: 1.2 });
     this.text(`${sim.time.toFixed(1)}s`, R, 58, { size: 13, family: FONT_MONO, weight: 600, align: 'right' });
 
-    // Row 2: four narrow status sections, fixed colour order.
+    // Roster in fixed colour order, using two rows for larger fields.
     const ordered = CONTESTANTS.map((d) => sim.contestants.find((c) => c.id === d.id)).filter(Boolean);
-    const n = ordered.length, gap = 4, top = 72, h = 18;
-    const w = (R - L - gap * (n - 1)) / n;
+    const compact = ordered.length > 4;
+    const cols = compact ? Math.ceil(ordered.length / 2) : ordered.length;
+    const gap = 4, h = compact ? 15 : 18;
+    const w = (R - L - gap * (cols - 1)) / cols;
     ordered.forEach((c, i) => {
-      const x = L + i * (w + gap);
+      const x = L + (i % cols) * (w + gap);
+      const top = compact ? 69 + Math.floor(i / cols) * 17 : 72;
       ctx.globalAlpha = c.alive ? 1 : 0.35;
       this.box(x, top, w, h);
       ctx.fillStyle = PALETTE.ink; ctx.fillRect(x + 6, top + 5, 8, 8);
@@ -573,7 +576,7 @@ export class Renderer {
     });
 
     // Row 3: race timeline. Purple = pursuit, markers = racers, checker = finish.
-    const bx = L, bw = R - L - 8, by = 97, bh = 4;
+    const bx = L, bw = R - L - 8, by = compact ? 106 : 97, bh = 4;
     ctx.fillStyle = PALETTE.track;
     ctx.fillRect(bx, by, bw, bh);
     ctx.fillStyle = PALETTE.purpleEdge;
@@ -617,7 +620,7 @@ export class Renderer {
       const a0 = ease(clamp01(t / 0.12));
       ctx.globalAlpha = a0;
       this.text('WHO WILL SURVIVE?', cx, 392, { size: 34, align: 'center', outline: 4, spacing: 1 });
-      CONTESTANTS.forEach((def, i) => {
+      CONTESTANTS.slice(0, sim.contestants.length).forEach((def, i) => {
         const k = ease(clamp01((t - 0.12 - i * 0.1) / 0.1));
         if (k <= 0) return;
         ctx.globalAlpha = k;

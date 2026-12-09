@@ -96,6 +96,36 @@ const rnd = (ctx, a, b) => ctx.rng.range(a, b);
 export const PIECES = {
   EMPTY() { return true; },
 
+  // Detached platforms split and rejoin the pack at different heights.
+  SWITCHYARD(ctx) {
+    const { len, h } = ctx;
+    const offset = ctx.rng.sign() * rnd(ctx, 0.12, 0.18);
+    let placed = 0;
+    for (let i = 0; i < 3; i++) {
+      const u = len * (0.18 + i * 0.23);
+      const v = h * (0.5 + (i % 2 ? -offset : offset));
+      if (ctx.commit([{ shape: ctx.rect(u, v, len * 0.15, 8) }])) placed++;
+      ctx.commit([{ shape: ctx.circle(u + len * 0.075, h - v, 7), as: 'bumper' }]);
+    }
+    return placed >= 2;
+  },
+
+  // Alternating double and single posts form archways across a high hall.
+  GALLERY(ctx) {
+    const { len, h } = ctx;
+    const r = rnd(ctx, 9, 13);
+    const phase = ctx.rng.int(0, 1);
+    let placed = 0;
+    for (let i = 0; i < 5; i++) {
+      const u = len * (0.21 + 0.145 * i);
+      const rows = (i + phase) % 2 ? [0.5] : [0.26, 0.74];
+      for (const row of rows) {
+        if (ctx.commit([{ shape: ctx.circle(u, h * row, r), as: 'bumper' }])) placed++;
+      }
+    }
+    return placed >= 3;
+  },
+
   // Pinball field: a diamond "plinko" grid or scattered bumpers of mixed size.
   SCATTER(ctx, p = {}) {
     const { len, h } = ctx;

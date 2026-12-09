@@ -15,8 +15,15 @@ export const CONTESTANTS = [
   { id: 'blue',   name: 'BLUE',   color: '#1bb3d9', light: '#9adcec', dark: '#0d5a6e', pitch: 3 },
   { id: 'yellow', name: 'YELLOW', color: '#f5c518', light: '#fae38f', dark: '#7c620a', pitch: 7 },
   { id: 'green',  name: 'GREEN',  color: '#3cb44b', light: '#a3dcaa', dark: '#1d5a25', pitch: 10 },
+  { id: 'orange', name: 'ORANGE', color: '#fa8439', light: '#ffcba4', dark: '#813c18', pitch: 5 },
+  { id: 'pink',   name: 'PINK',   color: '#ef65b5', light: '#ffbce1', dark: '#843460', pitch: 12 },
+  { id: 'teal',   name: 'TEAL',   color: '#21c7a0', light: '#a2f5dc', dark: '#146954', pitch: 14 },
+  { id: 'ivory',  name: 'IVORY',  color: '#dfdbce', light: '#fffdf6', dark: '#736e65', pitch: 17 },
 ];
 export const COLOR_IDS = CONTESTANTS.map((c) => c.id);
+export function activeColors(count = 4) {
+  return COLOR_IDS.slice(0, count);
+}
 export const contestantById = (id) => CONTESTANTS.find((c) => c.id === id);
 
 // Course layout constants (logical px). The top band holds the HUD, the bottom
@@ -43,7 +50,11 @@ export const TOWER = {
     // A long race lasts ~1.7x longer, so the purple's time-based ramp is flattened.
     purple: { accel: 0.35, rate: 0.9 },
   },
-  width: [380, 470],     // tower width range
+  expedition: {
+    mid: { low: 12, medium: 15, high: 18 },
+    gates: { low: [2, 3], medium: [3, 5], high: [5, 6] },
+    purple: { accel: 0.12, rate: 0.82 },
+  },
 };
 
 // Purple pursuit, in geodesic course px. rate(t) = v0 + accel * (t - delay),
@@ -69,6 +80,7 @@ export const RACE_DEFAULTS = {
   complexity: 'medium',
   barrierDensity: 'medium',
   mapLength: 'standard',
+  racers: 4,
   weaponEnabled: true,
   weaponKills: 1,          // 0 = unlimited
   raceMode: 'first',       // 'first' | 'survivors'
@@ -92,6 +104,10 @@ export const PHYSICS = {
 };
 
 export const PRESETS = {
+  expedition: {
+    label: 'Expedition',
+    race: { mapLength: 'expedition', racers: 6, contestantSpeed: 1.16, coursePull: 1.15, minDuration: 45, maxDuration: 180 },
+  },
   short: {
     label: 'Short reel (20-30s)',
     race: { complexity: 'low', difficulty: 'normal', dangerSpeed: 1.2, barrierDensity: 'low', minDuration: 14, maxDuration: 31 },
@@ -120,7 +136,15 @@ export const PRESETS = {
 
 export function resolveRaceConfig(presetId, overrides = {}) {
   const preset = PRESETS[presetId] || PRESETS.medium;
-  return { ...RACE_DEFAULTS, ...preset.race, ...overrides };
+  const cfg = { ...RACE_DEFAULTS, ...preset.race, ...overrides };
+  if (cfg.mapLength === 'expedition') {
+    cfg.minDuration = overrides.minDuration ?? PRESETS.expedition.race.minDuration;
+    cfg.maxDuration = overrides.maxDuration ?? PRESETS.expedition.race.maxDuration;
+  }
+  if (!Number.isInteger(cfg.racers) || cfg.racers < 4 || cfg.racers > CONTESTANTS.length) {
+    cfg.racers = preset.race.racers ?? RACE_DEFAULTS.racers;
+  }
+  return cfg;
 }
 
 export const VIEW_DEFAULTS = {
@@ -132,7 +156,7 @@ export const VIEW_DEFAULTS = {
   textOverlays: true,
   hud: true,
   hook: true,              // non-blocking title over the first seconds of the race
-  intro: false,            // blocking 'WHO WILL SURVIVE?' card with the four names
+  intro: false,            // blocking 'WHO WILL SURVIVE?' card with the starting roster
   cta: 'WHO WINS THE NEXT ONE?',  // small line on the result card ('' to hide)
   countdown: false,
   safeArea: false,
@@ -143,7 +167,7 @@ export const VIEW_DEFAULTS = {
 
 // Short URL keys for shareable race links.
 export const URL_KEYS = {
-  difficulty: 'd', dangerSpeed: 'ds', contestantSpeed: 'cs', complexity: 'cx',
+  racers: 'n', difficulty: 'd', dangerSpeed: 'ds', contestantSpeed: 'cs', complexity: 'cx',
   barrierDensity: 'bd', mapLength: 'ml', weaponEnabled: 'w', weaponKills: 'wk',
   raceMode: 'rm', coursePull: 'cp', finalHp: 'hp', validateRace: 'v',
   minDuration: 'dmin', maxDuration: 'dmax',

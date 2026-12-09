@@ -58,7 +58,7 @@ export function evaluateRace(result, level, cfg) {
 
   // depth
   const deep = result.contestants.filter((c) => c.maxProgress > 0.75).length;
-  parts.depth = Math.max(0, deep - 1) * 4;
+  parts.depth = Math.round(12 * Math.max(0, deep - 1) / Math.max(1, result.contestants.length - 1));
 
   // penalties
   const pen = {};

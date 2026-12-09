@@ -77,15 +77,21 @@ export function hash2(a, b) {
 
 const SEED_ALPHABET = '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
+// Node 18 exposes Web Crypto through its built-in module.
+const seedCrypto = globalThis.crypto ?? (globalThis.process?.versions?.node
+  ? (await import('node:crypto')).webcrypto : null);
+const issuedSeeds = new Set();
+
 // Seed *creation* is allowed to use platform randomness: the seed itself is
 // what makes the race reproducible.
-export function randomSeedString(len = 6) {
-  const buf = new Uint32Array(len);
-  if (globalThis.crypto && globalThis.crypto.getRandomValues) globalThis.crypto.getRandomValues(buf);
-  else for (let i = 0; i < len; i++) buf[i] = Math.floor(Math.random() * 4294967296);
-  let s = '';
-  for (let i = 0; i < len; i++) s += SEED_ALPHABET[buf[i] % SEED_ALPHABET.length];
-  return s;
+export function randomSeedString() {
+  let seed;
+  do {
+    const words = seedCrypto.getRandomValues(new Uint32Array(2));
+    seed = (BigInt(words[0]) << 32n) | BigInt(words[1]);
+  } while (issuedSeeds.has(seed));
+  issuedSeeds.add(seed);
+  return seed.toString().padStart(20, '0');
 }
 
 // Deterministic seed sequence (used by stress tests so reports are reproducible).

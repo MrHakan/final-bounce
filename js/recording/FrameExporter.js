@@ -181,7 +181,8 @@ export async function exportVideo(game, audio, opts = {}) {
   try {
     game.resetRace();
     game.play();
-    const maxFrames = fps * 150;
+    const maxSeconds = game.level.params.timeout + 15 + tailSeconds;
+    const maxFrames = Math.ceil(fps * maxSeconds);
     const tailFrames = Math.round(tailSeconds * fps);
     while (frameIdx < maxFrames) {
       aborted();
@@ -199,7 +200,7 @@ export async function exportVideo(game, audio, opts = {}) {
       if (venc.encodeQueueSize > 6) await waitDequeue(venc);
       if (frameIdx % 4 === 0) { report('video'); await yieldToUI(); }
     }
-    if (completeFrame === null && game.state !== 'FINISHED') throw new Error('The race did not finish within 150 s');
+    if (completeFrame === null) throw new Error(`The race did not finish within ${maxSeconds} s`);
     await venc.flush();
     aborted();
     if (encError) throw encError;

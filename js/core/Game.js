@@ -124,7 +124,7 @@ export class Game {
     this.presetId = presetId;
     this.raceConfig = { ...gen.level.config };
     this.renderer.setLevel(this.level);
-    this.camera.setWorld(this.level.width, this.level.height, courseBounds(this.level), this.level.config.mapLength === 'long');
+    this.camera.setWorld(this.level.width, this.level.height, courseBounds(this.level), this.level.config.mapLength !== 'standard');
     this.mode = 'live';
     this.resetRace();
     this.bus.emit('level:generated', { seed: this.seed, gen });
@@ -375,12 +375,12 @@ export class Game {
     else {
       sim = new Simulation(this.level);
       const endTick = this.gen && this.gen.result ? this.gen.result.endTick : null;
-      const total = endTick || new Simulation(this.level).runToEnd(90).endTick;
+      const total = endTick || new Simulation(this.level).runToEnd().endTick;
       const target = moment === 'start' ? 0 : moment === 'middle' ? Math.round(total * 0.5) : Math.max(0, total - Math.round(0.35 / DT));
       while (sim.tick < target && !sim.ended) sim.step();
     }
     const cam = new Camera();
-    cam.setWorld(this.level.width, this.level.height, courseBounds(this.level), this.level.config.mapLength === 'long');
+    cam.setWorld(this.level.width, this.level.height, courseBounds(this.level), this.level.config.mapLength !== 'standard');
     cam.closeCam = this.view.closeCam;
     cam.update(sim, this.view.camera, 0, true);
     r.draw({

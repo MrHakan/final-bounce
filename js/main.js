@@ -36,7 +36,7 @@ const panel = new CreatorPanel({ game, bus, audio, recorder });
 new StatsPanel(document.getElementById('stats'), bus, game);
 
 const q = parseQuery(location.search);
-const presetId = q.preset || 'medium';
+const presetId = q.preset || (location.search ? 'medium' : 'expedition');
 panel.init(presetId);
 const cfg = resolveRaceConfig(presetId, q.overrides);
 try {

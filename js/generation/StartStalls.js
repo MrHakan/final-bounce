@@ -1,4 +1,4 @@
-// Starting stalls: the bottom hall of the tower is split into four narrow
+// Starting stalls: the bottom hall of the tower is split into narrow
 // lanes, one racer per lane, plus an exit lane.
 //
 //   | L0 |B0| L1 |B1| L2 |B2| L3 |B3|   EXIT   |
@@ -9,7 +9,7 @@
 // other in a chain (e.g. BLUE opens B1, YELLOW walks through and opens B0,
 // RED can then leave its lane ... and nobody exits until B3's colour gets
 // there). The purple rises from the back of every lane.
-import { COLOR_IDS } from '../config/presets.js';
+import { activeColors } from '../config/presets.js';
 import { makeWall } from '../entities/Wall.js';
 import { makeBarrier } from '../entities/Barrier.js';
 
@@ -55,11 +55,28 @@ export function stallRounds(lanes, bricks) {
   return -1;
 }
 
-export function chooseStallColors(rng) {
-  const lanes = rng.shuffle(COLOR_IDS.slice());
+export function chooseStallColors(rng, colors = activeColors()) {
+  const lanes = rng.shuffle(colors.slice());
+  if (lanes.length > 4) {
+    // Each connected group holds one unused key. Spend either adjacent key to
+    // join two groups, keeping the other for a later gate. Spend the last
+    // lane's key before the exit so even its racer has to wait for a partner.
+    const groups = lanes.map((key, end) => ({ key, end }));
+    const bricks = new Array(lanes.length);
+    while (groups.length > 1) {
+      const i = rng.int(0, groups.length - 2);
+      const left = groups[i], right = groups[i + 1];
+      const spendLeft = right.key !== lanes.at(-1) && rng.chance(0.5);
+      bricks[left.end] = spendLeft ? left.key : right.key;
+      groups.splice(i, 2, { key: spendLeft ? right.key : left.key, end: right.end });
+    }
+    bricks[bricks.length - 1] = groups[0].key;
+    return { lanes, bricks, rounds: stallRounds(lanes, bricks) };
+  }
+  // Preserve the original four-racer seed sequence.
   // The exit brick never belongs to the racer next to it: nobody leaves
   // without somebody else's help.
-  const scored = permutations(COLOR_IDS)
+  const scored = permutations(colors)
     .filter((bricks) => bricks[bricks.length - 1] !== lanes[lanes.length - 1])
     .map((bricks) => ({ bricks, rounds: stallRounds(lanes, bricks) }))
     .filter((s) => s.rounds > 0);
@@ -72,14 +89,14 @@ export function chooseStallColors(rng) {
   return { lanes, bricks: pick.bricks, rounds: pick.rounds };
 }
 
-export const STALL_USED = COLOR_IDS.length * (LANE_W + BRICK_W);
+export const stallWidth = (count) => count * (LANE_W + BRICK_W);
 
 // Geometry of the stall hall. `b` is the hall interior {x0, y0, x1, y1, dir};
 // dir is the direction from the lanes toward the exit lane.
-export function stallLayout(b) {
+export function stallLayout(b, n = 4) {
   const dir = b.dir;
   const len = b.x1 - b.x0;
-  const n = COLOR_IDS.length;
+  const used = stallWidth(n);
   // u runs from the far end (away from the exit) toward the exit.
   const X = (u, w) => (dir > 0 ? b.x0 + u : b.x1 - u - w);
   const lanes = [], bricks = [];
@@ -87,7 +104,7 @@ export function stallLayout(b) {
     lanes.push({ x: X(k * (LANE_W + BRICK_W), LANE_W), w: LANE_W });
     bricks.push({ x: X(k * (LANE_W + BRICK_W) + LANE_W, BRICK_W), w: BRICK_W });
   }
-  const exit = { x: X(STALL_USED, len - STALL_USED), w: len - STALL_USED };
+  const exit = { x: X(used, len - used), w: len - used };
   return { dir, xL: b.x0, xR: b.x1, y0: b.y0, y1: b.y1, lanes, bricks, exit };
 }
 

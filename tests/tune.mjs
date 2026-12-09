@@ -20,14 +20,14 @@ for (const combo of combos) {
   const m = { win: 0, n: 0, dur: [], crush: [], kill: [], stallCrush: 0, allCrush: 0, near: [], margin: [], firstDeath: [], early: 0, wipe: 0 };
   for (let i = 0; i < N; i++) {
     const l = buildLevel(seedFromIndex('TN', i), cfg, 0); if (!l.ok || !validateStructure(l).ok) continue;
-    const sim = new Simulation(l); const r = sim.runToEnd(85); m.n++;
+    const sim = new Simulation(l); const r = sim.runToEnd(); m.n++;
     if (r.winner) { m.win++; m.dur.push(r.duration); }
     const dead = r.contestants.filter((c) => c.deathTime !== null);
     m.crush.push(dead.filter((c) => c.deathCause === 'danger').length);
     m.kill.push(dead.filter((c) => c.deathCause === 'kill').length);
     if (dead.length) m.firstDeath.push(Math.min(...dead.map((c) => c.deathTime)));
     m.near.push(r.log.filter((e) => e.type === 'nearMiss').length);
-    if (dead.length === 4) m.wipe++;
+    if (dead.length === r.contestants.length) m.wipe++;
     const sr = l.route[0];
     for (const e of r.log) if (e.type === 'dangerDeath') { m.allCrush++; if (e.y >= sr.y && e.y <= sr.y + sr.h) m.stallCrush++; }
     if (r.winner) {

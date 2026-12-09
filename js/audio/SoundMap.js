@@ -1,6 +1,7 @@
 // Which gameplay event makes which sound. Shared by the live AudioEngine (plays
 // immediately) and the video exporter (records the sound at the frame's time).
-const PITCH = { red: 0, blue: 3, yellow: 7, green: 10 };
+import { CONTESTANTS } from '../config/presets.js';
+const PITCH = Object.fromEntries(CONTESTANTS.map((c) => [c.id, c.pitch]));
 
 // play(name, params, throttleKey); returns a function that removes the listeners.
 export function bindSoundEvents(bus, play) {

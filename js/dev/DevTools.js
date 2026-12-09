@@ -3,14 +3,14 @@
 // no-winner races, wins by colour, average entertainment score.
 import { generateLevel } from '../generation/LevelGenerator.js';
 import { seedFromIndex } from '../core/RNG.js';
-import { COLOR_IDS } from '../config/presets.js';
+import { activeColors } from '../config/presets.js';
 
 export async function testSeeds(count = 100, cfg, { onProgress, prefix = 'STRESS', yieldEvery = 5, signal } = {}) {
   const t0 = (globalThis.performance || Date).now();
   const r = {
     count: 0, validMaps: 0, invalidMaps: 0, generationRetries: 0, acceptedRaces: 0,
     totalDuration: 0, races: 0, stuckRaces: 0, noWinnerRaces: 0, antiStuckEvents: 0,
-    winsByColor: Object.fromEntries(COLOR_IDS.map((c) => [c, 0])), totalScore: 0,
+    winsByColor: Object.fromEntries(activeColors(cfg.racers).map((c) => [c, 0])), totalScore: 0,
     rejectReasons: {}, kills: 0, weaponPickups: 0,
   };
   for (let i = 0; i < count; i++) {

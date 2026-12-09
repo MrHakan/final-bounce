@@ -1,6 +1,6 @@
 // Procedural course generation: "the flooded tower".
 //
-// The course climbs. Racers start in four locked lanes at the bottom, the
+// The course climbs. Racers start in separate locked lanes at the bottom, the
 // purple rises from below like a flood, and they must fight their way up a
 // serpentine tower of halls to a finish room at the top.
 //
@@ -14,12 +14,12 @@
 //               are retried with the next attempt stream of the same seed, so
 //               seed -> level stays a pure function.
 import { RNG } from '../core/RNG.js';
-import { LAYOUT, VIEW_W, TOWER, DIFFICULTIES, PHYSICS, COLOR_IDS, resolveRaceConfig } from '../config/presets.js';
+import { LAYOUT, VIEW_W, TOWER, DIFFICULTIES, PHYSICS, activeColors, resolveRaceConfig } from '../config/presets.js';
 import { BandCtx, PIECES, placeGate } from './Pieces.js';
 import { makeWall } from '../entities/Wall.js';
 import { makeBarrier } from '../entities/Barrier.js';
 import { buildCourseField } from './CourseField.js';
-import { chooseStallColors, stallLayout, buildStalls, STALL_USED } from './StartStalls.js';
+import { chooseStallColors, stallLayout, buildStalls, stallWidth } from './StartStalls.js';
 import { validateStructure, judgeRace } from './LevelValidator.js';
 import { evaluateRace } from './EntertainmentEvaluator.js';
 import { Simulation } from '../core/Simulation.js';
@@ -37,6 +37,8 @@ const KIND = {
   LANES:   { h: [98, 114],  min: 320 },
   FUNNEL:  { h: [102, 120], min: 300 },
   ARMORY:  { h: [140, 160], min: 300 },
+  SWITCHYARD: { h: [128, 144], min: 320 },
+  GALLERY: { h: [144, 158], min: 320 },
   SPRINT:  { h: [44, 50],   min: 300 },
   FINISH:  { h: [80, 80],   min: 170 },
 };
@@ -50,8 +52,8 @@ const BAGS = {
 };
 
 function planTower(rng, cfg) {
-  const long = cfg.mapLength === 'long';
-  const conf = TOWER[long ? 'long' : 'standard'];
+  const long = cfg.mapLength !== 'standard';
+  const conf = TOWER[cfg.mapLength];
   const m = conf.mid[cfg.complexity] ?? conf.mid.medium;
   const kinds = new Array(m).fill(null);
 
@@ -63,12 +65,19 @@ function planTower(rng, cfg) {
     const i = Math.floor(m * rng.range(0.5, 0.7));
     if (kinds[i] === null && kinds[i - 1] !== 'SPRINT' && kinds[i + 1] !== 'SPRINT') kinds[i] = 'SPRINT';
   }
+  if (cfg.mapLength === 'expedition') {
+    // Two landmarks divide the long climb into recognisable sections.
+    const middle = kinds.findIndex((kind, i) => i >= Math.floor(m * 0.5) && kind === null);
+    kinds[middle] = 'SWITCHYARD';
+    kinds[Math.floor(m * 0.78)] = 'GALLERY';
+  }
   let prev = null;
   for (let i = 0; i < m; i++) {
     if (kinds[i]) { prev = kinds[i]; continue; }
     const f = (i + 0.5) / m;
     const bag = (f < 0.35 ? BAGS.early : f < 0.7 ? BAGS.mid : BAGS.late).filter(([k]) => k !== prev);
-    kinds[i] = rng.weighted(bag);
+    const fresh = cfg.mapLength === 'expedition' ? bag.filter(([k]) => !kinds.slice(Math.max(0, i - 3), i).includes(k)) : bag;
+    kinds[i] = rng.weighted(fresh.length ? fresh : bag);
     prev = kinds[i];
   }
 
@@ -87,7 +96,7 @@ function planTower(rng, cfg) {
       gates.add(i);
     }
   }
-  const colors = rng.shuffle(COLOR_IDS.slice());
+  const colors = rng.shuffle(activeColors(cfg.racers));
   let ci = 0;
   const specs = [{ kind: 'STALLS' }];
   kinds.forEach((kind, i) => {
@@ -102,9 +111,9 @@ function planTower(rng, cfg) {
   return specs;
 }
 
-function dangerParams(cfg, lenScale, long) {
+function dangerParams(cfg, lenScale) {
   const d = { ...(DIFFICULTIES[cfg.difficulty] || DIFFICULTIES.normal) };
-  const k = long ? TOWER.long.purple : null;
+  const k = TOWER[cfg.mapLength].purple;
   if (k) { d.accel *= k.accel; d.v0 *= k.rate; d.maxRate *= k.rate; }
   d.scale = lenScale * cfg.dangerSpeed;
   return d;
@@ -112,13 +121,17 @@ function dangerParams(cfg, lenScale, long) {
 
 export function buildLevel(seed, cfg, attempt) {
   const rng = new RNG(`${seed}#${attempt}`);
-  const long = cfg.mapLength === 'long';
+  const long = cfg.mapLength !== 'standard';
   const specs = planTower(rng.fork('plan'), cfg);
   const n = specs.length;
 
   // ---------- geometry ----------
-  const Wt = Math.round(rng.range(TOWER.width[0], TOWER.width[1]));
-  const Xmin = VIEW_W / 2 - Wt / 2, Xmax = VIEW_W / 2 + Wt / 2;
+  const expedition = cfg.mapLength === 'expedition';
+  const colors = activeColors(cfg.racers);
+  const used = stallWidth(colors.length);
+  const worldWidth = expedition ? 660 : VIEW_W;
+  const Wt = Math.max(used + 96, Math.round(expedition ? rng.range(500, 590) : rng.range(380, 470)));
+  const Xmin = worldWidth / 2 - Wt / 2, Xmax = worldWidth / 2 + Wt / 2;
   specs.forEach((s) => { s.inner = Math.round(rng.range(KIND[s.kind].h[0], KIND[s.kind].h[1])); });
 
   const layers = cfg.difficulty === 'chaos' ? 3 : cfg.difficulty === 'hard' ? 2 : rng.chance(0.5) ? 2 : 1;
@@ -138,8 +151,8 @@ export function buildLevel(seed, cfg, attempt) {
   for (let k = 0; k < n; k++) {
     const spec = specs[k];
     let len;
-    // Stall hall: four lanes plus a compact exit lane (the door sits right beside the last brick column).
-    if (k === 0) len = STALL_USED + Math.round(rng.range(78, 96));
+    // Stall hall: one lane per racer plus a compact exit lane (the door sits right beside the last brick column).
+    if (k === 0) len = used + Math.round(rng.range(78, 96));
     else {
       const avail = dir > 0 ? Xmax - anchor : anchor - Xmin;
       len = Math.round(avail * rng.range(0.78, 1));
@@ -166,7 +179,7 @@ export function buildLevel(seed, cfg, attempt) {
     if (j === n - 1) dw = Math.round(rng.range(54, 66) / 3) * 3;           // plug: 3 blocks across
     else dw = Math.round(rng.range(52, 72));
     dw = Math.min(dw, Math.floor(Math.min(below.len, above.len) * 0.4));
-    if (j === 1) dw = Math.min(dw, below.len - STALL_USED - 2 * inset - 6);
+    if (j === 1) dw = Math.min(dw, below.len - used - 2 * inset - 6);
     const b = below.dir > 0 ? below.R - inset : below.L + inset + dw;
     const a = b - dw;
     doors.push({ index: j, orient: 'h', pos: yb[j], a, b, w: dw });
@@ -199,8 +212,8 @@ export function buildLevel(seed, cfg, attempt) {
 
   // Starting stalls.
   const stall0 = bands[0];
-  const stall = stallLayout({ x0: stall0.x0, y0: stall0.y0, x1: stall0.x1, y1: stall0.y1, dir: stall0.dir });
-  const stallColors = chooseStallColors(rng.fork('stalls'));
+  const stall = stallLayout(stall0, cfg.racers);
+  const stallColors = chooseStallColors(rng.fork('stalls'), colors);
   const stallParts = buildStalls(stall, stallColors, rng.fork('stall-geo'), T_SLAB);
   walls.push(...stallParts.walls);
   barriers.push(...stallParts.barriers);
@@ -246,7 +259,7 @@ export function buildLevel(seed, cfg, attempt) {
   const level = {
     ok: true, seed, attempt, config: { ...cfg }, style: 'tower',
     layout: specs.map((s) => s.kind).join('>'),
-    width: VIEW_W, height, grid: { ...LAYOUT },
+    width: worldWidth, height, grid: { ...LAYOUT },
     route: bands.map((b, i) => ({ index: i, x: b.L, y: b.yTop, w: b.R - b.L, h: b.yBot - b.yTop, kind: b.kind, stage: b.kind, dir: b.dir, gate: specs[i].gate || null })),
     doors, walls, bumpers, barriers, weapon, finish,
     startPoint: { x: stallParts.spawns[0].x, y: stallParts.spawns[0].y },
@@ -254,8 +267,8 @@ export function buildLevel(seed, cfg, attempt) {
     spawns: [], field: null, params: null,
     dangerSources: stallParts.dangerSources,
     stallRect: stall0.dir > 0
-      ? { x: stall0.x0, y: stall0.y0, w: STALL_USED, h: stall0.y1 - stall0.y0 }
-      : { x: stall0.x1 - STALL_USED, y: stall0.y0, w: STALL_USED, h: stall0.y1 - stall0.y0 },
+      ? { x: stall0.x0, y: stall0.y0, w: used, h: stall0.y1 - stall0.y0 }
+      : { x: stall0.x1 - used, y: stall0.y0, w: used, h: stall0.y1 - stall0.y0 },
     stall: { ...stallColors, bricksTop: true },
     stallGeo: { lanes: stall.lanes, bricks: stall.bricks },
     plug: { layers, hp, blocks: layers * cols },
@@ -273,15 +286,15 @@ export function buildLevel(seed, cfg, attempt) {
 
   // Purple schedule: longer courses get a slightly slower field so a good run
   // can still escape.
-  const ref = long ? 2600 : 1150;
+  const ref = expedition ? 6900 : long ? 2600 : 1150;
   const lenScale = Math.max(0.85, Math.min(1.12, 1 - 0.18 * (field.totalLength - ref) / ref));
   level.params = {
-    danger: dangerParams(cfg, lenScale, long),
+    danger: dangerParams(cfg, lenScale),
     pull: PHYSICS.pull * cfg.coursePull,
     bounceBias: Math.min(0.85, PHYSICS.bounceBias * cfg.coursePull),
     weaponKills: cfg.weaponKills,
     raceMode: cfg.raceMode,
-    timeout: PHYSICS.timeout,
+    timeout: expedition ? 210 : PHYSICS.timeout,
   };
   return level;
 }
@@ -293,7 +306,7 @@ export function configKey(cfg) {
 // Full pipeline: returns the first acceptable layout for this seed (or the
 // best rejected one when every attempt fails, flagged as such).
 export function generateLevel(seed, cfgIn, opts = {}) {
-  const cfg = cfgIn.difficulty ? cfgIn : resolveRaceConfig('medium', cfgIn);
+  const cfg = resolveRaceConfig('medium', cfgIn);
   const maxAttempts = opts.maxAttempts || 14;
   const rejected = [];
   let best = null;
@@ -306,7 +319,7 @@ export function generateLevel(seed, cfgIn, opts = {}) {
       return { level, attempts: attempt + 1, rejected, result: null, score: null, accepted: true };
     }
     const sim = new Simulation(level);
-    const result = sim.runToEnd(PHYSICS.timeout + 5);
+    const result = sim.runToEnd();
     const verdict = judgeRace(result, cfg);
     const score = evaluateRace(result, level, cfg);
     const entry = { level, attempts: attempt + 1, rejected, result, score, verdict, accepted: !cfg.validateRace || verdict.ok };

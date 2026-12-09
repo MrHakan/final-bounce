@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Final Bounce — Survival Race Simulator</title>
-  <meta name="description" content="Seeded procedural physics races for vertical video. Generate a course, watch four squares try to outrun the purple, record a 9:16 Reel.">
+  <meta name="description" content="Seeded procedural physics races for vertical video. Generate a course, watch up to eight racers try to outrun the purple, record a 9:16 Reel.">
   <meta name="theme-color" content="#1c1e22">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="css/app.css">
@@ -13,8 +13,8 @@
   <header class="topbar">
     <div class="brand">
       <span class="brand-marks" aria-hidden="true"><i class="m-red"></i><i class="m-blue"></i><i class="m-yellow"></i><i class="m-green"></i></span>
-      <span class="brand-name">FINAL BOUNCE</span>
-      <span class="brand-sub">survival race simulator</span>
+      <h1 class="brand-name">Final Bounce</h1>
+      <span class="brand-sub">Race studio</span>
     </div>
     <div class="topbar-right">
       <span id="stateBadge" class="badge" title="Game state">IDLE</span>
@@ -23,13 +23,24 @@
 
   <main class="layout">
     <section class="stage" aria-label="Simulation preview">
-      <div class="viewport" id="viewport">
+      <div class="stage-body">
+        <section class="course-overview" aria-labelledby="overviewTitle">
+          <h2 id="overviewTitle">Course overview</h2>
+          <canvas id="courseMap" width="320" height="460" aria-label="Full tower layout with starting lanes, barriers and finish"></canvas>
+          <dl class="course-metrics">
+            <div><dt>Halls</dt><dd id="hallCount">—</dd></div>
+            <div><dt>Race time</dt><dd id="courseTime">—</dd></div>
+            <div><dt>Drama score</dt><dd id="courseScore">—</dd></div>
+          </dl>
+        </section>
+        <div class="viewport" id="viewport">
         <canvas id="race" width="1080" height="1920" aria-label="Race simulation, 9:16"></canvas>
         <div class="busy" id="busy" hidden>
           <div class="busy-box"><div class="busy-title" id="busyTitle">Working…</div><div class="busy-bar"><i id="busyBar"></i></div><div class="busy-text" id="busyText"></div><button id="busyCancel" type="button" class="small">Cancel</button></div>
         </div>
         <div class="rec-dot" id="recDot" hidden>REC</div>
         <div class="rec-dot render-chip" id="renderChip" hidden>RENDER</div>
+      </div>
       </div>
       <div class="transport">
         <button id="btnPlay" type="button" class="primary wide" title="Space">Play</button>
@@ -49,26 +60,36 @@
     </section>
 
     <aside class="panel" id="panel" aria-label="Creator controls">
-      <details open>
-        <summary>Seed &amp; course</summary>
-        <div class="row">
-          <label class="grow">Seed
+      <nav class="panel-nav" aria-label="Studio sections">
+        <a href="#setup">Course</a><a href="#video">Video export</a><a href="#report">Race report</a>
+      </nav>
+      <details id="setup" class="setup-card" open>
+        <summary>Race setup</summary>
+        <label>Preset<select id="presetSelect"></select></label>
+        <div class="grid2">
+          <label>Racers<select id="cfgRacers">
+            <option>4</option><option>5</option><option>6</option><option>7</option><option>8</option>
+          </select></label>
+          <label>Map size<select id="cfgMapLength">
+            <option value="standard">Standard</option><option value="long">Long</option><option value="expedition">Expedition XL</option>
+          </select></label>
+        </div>
+        <div class="lineup" id="lineup" aria-label="Starting colours"></div>
+        <div class="row seed-row">
+          <label class="grow">World seed
             <input id="seedInput" type="text" spellcheck="false" autocomplete="off" maxlength="32" class="mono">
           </label>
-          <button id="btnLoadSeed" type="button" class="primary">Load</button>
         </div>
-        <div class="row">
+        <div class="row build-row">
+          <button id="btnLoadSeed" type="button" class="primary" title="Build the displayed seed with these settings">Build course</button>
           <button id="btnRandomSeed" type="button">Random seed</button>
+        </div>
+        <div class="row share-row">
           <button id="btnCopySeed" type="button">Copy seed</button>
           <button id="btnCopyLink" type="button">Copy link</button>
         </div>
-        <label>Preset
-          <select id="presetSelect"></select>
-        </label>
-        <div class="row">
-          <button id="btnRegenerate" type="button" title="Rebuild the course from the current seed and settings">Regenerate same seed</button>
-        </div>
-        <p class="meta" id="genMeta">—</p>
+        <p class="meta pending" id="pendingBuild" hidden>Build course to apply your changes.</p>
+        <p class="meta" id="genMeta" aria-live="polite"></p>
       </details>
 
       <details open>
@@ -105,9 +126,6 @@
           </label>
           <label>Barrier density
             <select id="cfgBarrierDensity"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
-          </label>
-          <label>Map length
-            <select id="cfgMapLength"><option value="standard">Fits frame</option><option value="long">Long (follow cam)</option></select>
           </label>
           <label>Final wall HP
             <select id="cfgFinalHp"><option value="0">Auto</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
@@ -180,7 +198,7 @@
         <p class="meta" id="audioMeta">Audio starts after your first click (browser autoplay rules).</p>
       </details>
 
-      <details open>
+      <details id="video" open>
         <summary>Export video</summary>
         <p class="meta" id="recSupport"></p>
         <div class="grid2">
@@ -247,7 +265,7 @@
         <div class="row"><button id="btnCover" type="button">Capture cover (1080×1920 PNG)</button></div>
       </details>
 
-      <details open>
+      <details id="report" open>
         <summary>Race report</summary>
         <div id="stats" class="stats"><p class="meta">Play the race to see the report.</p></div>
       </details>

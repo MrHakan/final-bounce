@@ -4,7 +4,7 @@ import { generateLevel } from '../generation/LevelGenerator.js';
 import { validateStructure } from '../generation/LevelValidator.js';
 import { buildCourseField } from '../generation/CourseField.js';
 import { Simulation } from '../core/Simulation.js';
-import { RNG, seedFromIndex } from '../core/RNG.js';
+import { RNG, randomSeedString, seedFromIndex } from '../core/RNG.js';
 import { buildQuery, parseQuery } from '../core/Share.js';
 import { LAYOUT, DT, resolveRaceConfig } from '../config/presets.js';
 import { makeWall } from '../entities/Wall.js';
@@ -56,6 +56,46 @@ function fingerprint(level) {
 function runFor(sim, seconds) { const n = Math.round(seconds / DT); for (let i = 0; i < n && !sim.ended; i++) sim.step(); return sim; }
 
 export const TESTS = [
+  ['64-bit seeds retain every digit through sharing and generation', () => {
+    const cfg = resolveRaceConfig('expedition', { racers: 8, validateRace: false });
+    const random = randomSeedString();
+    if (!/^\d{20}$/.test(random) || BigInt(random) >= 2n ** 64n) return 'random seed out of range';
+    const seeds = ['18446744073709551614', '18446744073709551615', '00000000000000000007'];
+    const layouts = new Set();
+    for (const seed of seeds) {
+      const link = parseQuery(buildQuery(seed, 'expedition', cfg));
+      const restored = resolveRaceConfig(link.preset, link.overrides);
+      if (link.seed !== seed || restored.racers !== 8) return 'share link lost the seed or roster';
+      const original = fingerprint(generateLevel(seed, cfg).level);
+      if (original !== fingerprint(generateLevel(link.seed, restored).level)) return 'shared layout differs';
+      layouts.add(original);
+    }
+    return layouts.size === seeds.length || 'distinct seeds produced identical layouts';
+  }],
+  ['every roster has a solvable start and gates owned by active racers', () => {
+    for (let racers = 4; racers <= 8; racers++) {
+      for (let i = 0; i < 6; i++) {
+        const cfg = resolveRaceConfig('medium', { racers, validateRace: false });
+        const level = generateLevel(seedFromIndex('ROSTER', i), cfg).level;
+        const ids = new Set(level.spawns.map((s) => s.id));
+        const { lanes, bricks } = level.stall;
+        if (ids.size !== racers || new Set(bricks).size !== racers || bricks.at(-1) === lanes.at(-1) ||
+            stallRounds(lanes, bricks) < 2 || level.barriers.some((b) => b.color && !ids.has(b.color))) {
+          return `invalid start for ${racers} racers on seed ${level.seed}`;
+        }
+      }
+    }
+    return [0, 3, 4.5, 9, 100].every((racers) => resolveRaceConfig('expedition', { racers }).racers === 6) || 'invalid count accepted';
+  }],
+  ['Expedition keeps both landmarks and a reachable finish at all three sizes', () => {
+    for (const [complexity, halls] of [['low', 14], ['medium', 17], ['high', 20]]) {
+      const cfg = resolveRaceConfig('expedition', { complexity, racers: 8 });
+      const level = generateLevel('XL-STUDIO', cfg).level;
+      if (!level || !validateStructure(level).ok || level.route.length !== halls || !level.weapon ||
+          !['SWITCHYARD', 'GALLERY'].every((kind) => level.route.some((hall) => hall.kind === kind))) return complexity;
+    }
+    return true;
+  }],
   ['custom race settings round-trip against their original preset', () => {
     const cfg = resolveRaceConfig('long', { difficulty: 'hard', contestantSpeed: 1.07, weaponEnabled: false });
     const link = buildQuery('SHARE-1', 'long', cfg);

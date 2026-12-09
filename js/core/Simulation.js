@@ -481,7 +481,7 @@ export class Simulation {
     }
   }
 
-  runToEnd(maxSeconds = 120) {
+  runToEnd(maxSeconds = this.params.timeout + 5) {
     const maxTicks = Math.round(maxSeconds / DT);
     while (!this.ended && this.tick < maxTicks) this.step();
     return this.result();

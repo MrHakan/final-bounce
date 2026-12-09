@@ -1,6 +1,7 @@
 // Creator controls (DOM only). Nothing here is ever drawn into the canvas.
-import { PRESETS, URL_KEYS, resolveRaceConfig } from '../config/presets.js';
+import { CONTESTANTS, PRESETS, URL_KEYS, resolveRaceConfig } from '../config/presets.js';
 import { randomSeedString, normalizeSeed } from '../core/RNG.js';
+import { drawCourseOverview } from './CourseOverview.js';
 import { GameState } from '../core/Game.js';
 import { shareUrl, buildQuery } from '../core/Share.js';
 import { findInterestingRace } from '../generation/RaceFinder.js';
@@ -12,6 +13,7 @@ import { testSeeds } from '../dev/DevTools.js';
 
 const $ = (id) => document.getElementById(id);
 const CFG_FIELDS = {
+  racers: ['cfgRacers', 'number'],
   difficulty: ['cfgDifficulty', 'select'],
   raceMode: ['cfgRaceMode', 'select'],
   complexity: ['cfgComplexity', 'select'],
@@ -42,6 +44,9 @@ export class CreatorPanel {
     sel.add(new Option('Custom', 'custom'));
     sel.value = presetId;
 
+    for (const link of document.querySelectorAll('.panel-nav a')) {
+      link.addEventListener('click', () => { document.querySelector(link.hash).open = true; });
+    }
     this.bindTransport();
     this.bindSeed();
     this.bindConfig();
@@ -105,7 +110,7 @@ export class CreatorPanel {
     const playing = (g.state === GameState.RUNNING || g.state === GameState.COUNTDOWN) && !g.paused;
     $('btnPlay').textContent = playing ? 'Pause' : g.state === GameState.FINISHED ? 'Replay' : 'Play';
     const rec = g.recording && !g.exporting;
-    for (const id of ['btnLoadSeed', 'btnRandomSeed', 'btnRegenerate', 'btnInteresting', 'btnApply', 'btnNew', 'btnRestart', 'btnReplay', 'btnPlay', 'btnRecord', 'btnRender', 'btnAutoRecord', 'presetSelect']) {
+    for (const id of ['btnLoadSeed', 'btnRandomSeed', 'btnInteresting', 'btnApply', 'btnNew', 'btnRestart', 'btnReplay', 'btnPlay', 'btnRecord', 'btnRender', 'btnAutoRecord', 'presetSelect']) {
       let off = rec || this.busy;
       if (id === 'btnRecord') off = off || !!this._recDisabled;                                  // live capture unsupported
       else if (id === 'btnRender') off = off || !this.canExport;                                 // WebCodecs unsupported
@@ -126,7 +131,7 @@ export class CreatorPanel {
     $('btnLoadSeed').onclick = () => this.loadSeed(input.value);
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); this.loadSeed(input.value); } });
     $('btnRandomSeed').onclick = () => this.newSeed();
-    $('btnRegenerate').onclick = () => this.generate(this.game.seed);
+    input.addEventListener('input', () => this.syncPending());
     $('btnCopySeed').onclick = () => this.copy(this.game.seed, 'Seed copied');
     $('btnCopyLink').onclick = () => {
       const { seed, presetId, raceConfig } = this.game;
@@ -178,14 +183,13 @@ export class CreatorPanel {
     this.writeConfig(g.raceConfig);
     this.syncPreset();
     $('findMeta').textContent = '';
-    const parts = [
-      `Seed <b class="mono">${g.seed}</b>`,
-      `${g.level.route.length} halls`,
-      `${gen.attempts} attempt${gen.attempts > 1 ? 's' : ''}`,
-    ];
-    if (gen.ms !== undefined) parts.push(`${gen.ms} ms`);
-    if (gen.score) parts.push(`score <b>${gen.score.score}</b>`);
-    $('genMeta').innerHTML = parts.join(' · ') + (gen.accepted === false ? '<br><span class="warn">No attempt passed validation — showing the best candidate.</span>' : '');
+    drawCourseOverview($('courseMap'), g.level);
+    $('hallCount').textContent = g.level.route.length;
+    $('courseTime').textContent = gen.result ? Math.round(gen.result.duration) + ' s' : '—';
+    $('courseScore').textContent = gen.score ? gen.score.score + ' / 100' : '—';
+    $('genMeta').textContent = gen.accepted === false ? 'Best available layout. Race validation target missed.' :
+      `Generated in ${gen.attempts} attempt${gen.attempts === 1 ? '' : 's'}${gen.ms === undefined ? '' : ' · ' + gen.ms + ' ms'}`;
+    this.syncPending();
     try { history.replaceState(null, '', '?' + buildQuery(g.seed, g.presetId, g.raceConfig)); } catch { /* file:// etc. */ }
     this.syncState();
   }
@@ -242,6 +246,14 @@ export class CreatorPanel {
         if (kind === 'check') this.draftConfig[key] = el.checked;
         else if (kind === 'range' || kind === 'number') this.draftConfig[key] = Number(el.value);
         else this.draftConfig[key] = el.value;
+        if (key === 'mapLength') {
+          const base = resolveRaceConfig(this.game.presetId);
+          const timing = base.mapLength === el.value ? base : resolveRaceConfig(el.value === 'standard' ? 'medium' : el.value);
+          this.draftConfig.minDuration = timing.minDuration;
+          this.draftConfig.maxDuration = timing.maxDuration;
+        }
+        if (key === 'racers') this.showLineup();
+        this.syncPending();
         if (out) out.textContent = this.draftConfig[key].toFixed(2) + '×';
         this.syncPreset();
       });
@@ -249,10 +261,27 @@ export class CreatorPanel {
     $('btnApply').onclick = () => this.generate(this.game.seed);
   }
 
+  syncPending() {
+    const g = this.game;
+    $('pendingBuild').hidden = normalizeSeed($('seedInput').value) === g.seed &&
+      Object.keys(URL_KEYS).every((key) => this.draftConfig[key] === g.raceConfig[key]);
+  }
+
+  showLineup() {
+    const chips = CONTESTANTS.slice(0, this.draftConfig.racers).map((racer) => {
+      const chip = document.createElement('span');
+      chip.style.setProperty('--racer', racer.color);
+      chip.textContent = racer.id;
+      return chip;
+    });
+    $('lineup').replaceChildren(...chips);
+  }
+
   readConfig() { return { ...this.draftConfig }; }
 
   writeConfig(cfg) {
     this.draftConfig = { ...cfg };
+    this.showLineup();
     for (const [key, [id, kind]] of Object.entries(CFG_FIELDS)) {
       const el = $(id);
       if (kind === 'check') el.checked = !!cfg[key];

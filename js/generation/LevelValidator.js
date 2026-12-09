@@ -1,6 +1,6 @@
 // Automatic map validation: structural checks on the generated geometry plus a
 // verdict on the headless test race.
-import { PHYSICS, COLOR_IDS } from '../config/presets.js';
+import { PHYSICS, activeColors } from '../config/presets.js';
 
 export function validateStructure(level) {
   const f = level.field;
@@ -34,7 +34,10 @@ export function validateStructure(level) {
   // Puzzle rule: every colour owns at least one gate. (A dead colour's gates
   // turn neutral in the simulation, so this can never softlock.)
   const gateColors = new Set(level.barriers.filter((b) => b.role === 'gate' || b.role === 'stall').map((b) => b.color));
-  for (const id of COLOR_IDS) if (!gateColors.has(id)) problems.push(`no ${id} gate`);
+  const colors = activeColors(level.config.racers);
+  if (level.spawns.length !== colors.length || new Set(level.spawns.map((s) => s.id)).size !== colors.length ||
+      level.spawns.some((s) => !colors.includes(s.id))) problems.push('incorrect starting roster');
+  for (const id of colors) if (!gateColors.has(id)) problems.push(`no ${id} gate`);
   // Geometry sanity: nothing outside the world, no degenerate pieces.
   for (const w of level.walls) {
     if (w.w <= 0 || w.h <= 0) { problems.push('degenerate wall'); break; }

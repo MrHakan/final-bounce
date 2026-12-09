@@ -80,6 +80,38 @@ async function renderVia(page, formatId, fps) {
 
 try {
   {
+    const { ctx, page, errors } = await newPage('');
+    const seed = '18446744073709551615';
+    check('studio: fresh races use a 20-digit seed and the Expedition preset',
+      /^\d{20}$/.test(await page.inputValue('#seedInput')) && await page.inputValue('#presetSelect') === 'expedition');
+    await page.selectOption('#cfgRacers', '8');
+    await page.fill('#seedInput', seed);
+    await page.click('#btnLoadSeed');
+    await page.reload();
+    await page.waitForFunction(() => window.race);
+    check('studio: shared XL race restores the exact seed, line-up and hall count', await page.evaluate((seed) =>
+      race.game.seed === seed && race.game.sim.contestants.length === 8 && document.querySelectorAll('#lineup span').length === 8 &&
+      document.getElementById('hallCount').textContent === '17', seed));
+    await page.setViewportSize({ width: 375, height: 812 });
+    check('studio: mobile controls fit the viewport', await page.evaluate(() => document.documentElement.scrollWidth === window.innerWidth));
+    const result = await page.evaluate(async () => {
+      const format = (await race.probeFormats({ fps: 30 })).find((f) => f.id === 'webm-vp9');
+      const video = await race.exportVideo({ format, fps: 30, bitrate: 4e6, preview: false });
+      const g = race.game;
+      g.play();
+      const limit = (g.level.params.timeout + 15) * 30;
+      for (let frame = 0; frame < limit && g.state !== 'FINISHED'; frame++) g.update(1 / 30);
+      return { seconds: video.duration, expected: g.gen.result.duration, size: video.size,
+        rows: document.querySelectorAll('#stats tbody tr').length, winner: g.state === 'FINISHED' && g.sim.winner === g.gen.result.winner };
+    });
+    check('expedition: eight-racer export includes the full race and result card',
+      result.seconds > result.expected && result.seconds < result.expected + 6 && result.size > 0, result.seconds.toFixed(1) + 's');
+    check('expedition: replay reproduces the winner and reports all eight racers', result.rows === 8 && result.winner);
+    check('expedition: no browser errors', errors.length === 0, errors.join(' | '));
+    await ctx.close();
+  }
+
+  {
     const { ctx, page, errors } = await newPage('seed=SHARE1&preset=short&cs=1.07');
     check('share: a link with custom settings selects Custom', await page.inputValue('#presetSelect') === 'custom');
     await page.evaluate(() => { race.panel.copy = (text) => { window.copiedText = text; }; });

@@ -1,6 +1,6 @@
 # Final Bounce — procedural survival race simulator
 
-Four coloured squares (red, blue, yellow, green) start locked in separate lanes at
+Four to eight coloured racers start locked in separate lanes at
 the bottom of a tower. A purple flood rises from below. Each colour can only break
 bricks of its own colour, so the racers need each other to get out. Then they
 ricochet up a snaking tower of halls (pinball fields, slaloms, a blade armory,
@@ -60,7 +60,7 @@ branch → `main` / `(root)`*. This works because the site needs no build.
 GENERATE → WATCH → (REPLAY) → RENDER → DOWNLOAD → NEW SEED
 ```
 
-1. Enter a seed or press **Random seed** / **New seed**. The page URL updates to
+1. Choose 4–8 racers and a map size under **Race setup**. Enter a seed and press **Build course**, or press **Random seed** / **New seed**. The page URL updates to
    `?seed=…&preset=…`, so the address bar is always a share link.
 2. **Play** starts the race at once, with a short title over the first seconds
    ("WHO ESCAPES THE FLOOD?" and a line explaining the bricks). A slow-motion
@@ -80,7 +80,7 @@ GENERATE → WATCH → (REPLAY) → RENDER → DOWNLOAD → NEW SEED
 | Area | Controls |
 | --- | --- |
 | Transport | Play / Pause, Restart, Replay, New seed, Close cam toggle, speed ¼× ½× 1× 2× 4× 8× (8× is for testing; exports always use exact 1× time) |
-| Seed & course | seed field, Load, Random seed, Copy seed, Copy link, preset, Regenerate same seed |
+| Seed & course | world seed, Build course, Random seed, Copy seed, Copy link, preset, racers, map size |
 | Interesting race | minimum score, maximum candidates, Generate interesting race |
 | Race settings | difficulty (Easy/Normal/Hard/Chaos), race mode (First wins / Survivors finish), map complexity, barrier density, map length, final wall HP, purple speed, contestant speed, course pull, blade kills, blade on/off, reject bad races |
 | View | camera (Auto/Static/Follow pack/Follow leader), close camera, particles, trails, camera shake, text overlays, HUD, title over the start, intro card, countdown, death markers, safe-area guide, debug view, end text |
@@ -93,10 +93,12 @@ GENERATE → WATCH → (REPLAY) → RENDER → DOWNLOAD → NEW SEED
 Keyboard: `Space` play/pause · `R` restart · `N` new seed · `G` interesting race · `D` debug view · `C` close camera.
 
 Presets: **Short reel** (aims for 20–30 s), **Medium reel** (25–40 s), **Chaos**,
-**Close race**, **Hard pursuit**, **Long course** (a much taller tower; 45–70 s).
+**Close race**, **Hard pursuit**, **Long course** and **Expedition**. A fresh studio session opens a six-racer Expedition. Its XL map has 14, 17 or 20 halls depending on complexity, including a switchyard and a bumper gallery. The course overview shows the actual tower, simulated duration and drama score before recording.
 Target durations are aims, not guarantees. The race is never scripted.
 
 ## Seeds and determinism
+
+New random seeds are unsigned 64-bit values drawn with Web Crypto and displayed as 20 decimal digits, including leading zeroes. The full 2⁶⁴ space is available. The studio discards repeat draws within the current page session, including seeds tried by the race finder. Seeds stay strings throughout loading and sharing so the low digits survive a round trip. Existing text seeds and four-racer links retain their layouts.
 
 A race is fully defined by **seed + race settings**. The settings under *Race
 settings* are part of the replay key and are written into share links
@@ -143,7 +145,7 @@ differently in another browser family.
   racers never ping-pong forever between parallel walls. If a racer stays inside
   a 2.5-body box for 4 s, its velocity is rotated a deterministic amount. It is
   never teleported.
-- **Starting stalls (puzzle).** Every race starts with the four racers locked in
+- **Starting stalls (puzzle).** Every race starts with the selected racers locked in
   their own narrow lanes at the bottom of the tower. The lanes are separated by
   columns of coloured bricks (hanging from the ceiling; the lower part of every
   divider is solid); the last column opens onto a compact exit lane. Only the
@@ -200,15 +202,15 @@ varies the plan, the proportions and the contents.
 
 1. **Plan** (`LevelGenerator.planTower`). A director picks the halls between the
    stalls and the finish (2 / 3 / 4 halls for low / medium / high complexity, 5 / 7 / 9
-   for long courses) along an intensity curve: early halls let the pack regroup
+   for long courses and 12 / 15 / 18 for Expedition) along an intensity curve: early halls let the pack regroup
    (plinko, slalom, pillars, lanes), middle halls add obstacles (funnels, lanes),
    late halls add pressure. It places exactly one **blade armory** in the first
    half, usually a **sprint corridor** right before the plug, and a number of
    **brick gates** by barrier density (every sprint corridor gets one: that is
-   where the purple catches the slow). Gate colours cycle through the four colours.
+   where the purple catches the slow). Gate colours cycle through the active roster.
 2. **Geometry.** Halls are stacked bands. Every band's ends alternate left/right,
    so the course snakes upward; each door sits at the end of a hall where the next
-   one begins. Tower width (380–470 px), hall lengths (78–100 % of the space
+   one begins. Tower width (380–470 px on classic courses and 500–590 px on Expedition), hall lengths (78–100 % of the space
    left), heights, door widths and the stall side vary per seed, so silhouettes
    differ. The slab before the finish is thick enough to hold the plug.
 3. **Set pieces** (`Pieces.js`): `SCATTER` (diamond plinko grid or scattered
@@ -287,7 +289,7 @@ an app. Everything on the canvas has a gameplay job:
 - **Blade**: a tiny flat icon lying on the floor. When carried, it points along
   the carrier's direction of travel.
 - **HUD strip** (top, below Instagram's header): `SEED`/`TIME` labels over
-  values, four narrow status sections (dead = 35 % opacity with ×; blade icon
+  values, one status section per racer (dead = 35 % opacity with ×; blade icon
   when armed; `#1` when finished), and a thin race timeline showing the purple
   progress, racer markers and a checkered finish tick. The course scrolls
   under the strip in follow mode.

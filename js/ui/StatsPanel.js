@@ -63,7 +63,7 @@ export class StatsPanel {
     if (!sim) return;
     const r = sim.result();
     const w = r.winner ? contestantById(r.winner) : null;
-    const rows = CONTESTANTS.map((def) => {
+    const rows = CONTESTANTS.slice(0, r.contestants.length).map((def) => {
       const c = r.contestants.find((x) => x.id === def.id);
       let res = '—';
       if (c.finished) res = `#${c.place} · ${c.finishTime.toFixed(1)}s`;
