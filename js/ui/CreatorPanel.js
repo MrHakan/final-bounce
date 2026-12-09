@@ -83,6 +83,7 @@ export class CreatorPanel {
     $('btnPlay').onclick = () => { this.audio.ensure(); this.playPause(); };
     $('btnRestart').onclick = () => { this.audio.ensure(); this.game.restart(); };
     $('btnReplay').onclick = () => { this.audio.ensure(); this.game.replay(); };
+    $('btnFindScore').onclick = () => this.interesting();
     $('btnNew').onclick = () => this.newSeed();
     for (const b of document.querySelectorAll('#speedGroup button')) {
       b.onclick = () => {
@@ -110,7 +111,7 @@ export class CreatorPanel {
     const playing = (g.state === GameState.RUNNING || g.state === GameState.COUNTDOWN) && !g.paused;
     $('btnPlay').textContent = playing ? 'Pause' : g.state === GameState.FINISHED ? 'Replay' : 'Play';
     const rec = g.recording && !g.exporting;
-    for (const id of ['btnLoadSeed', 'btnRandomSeed', 'btnInteresting', 'btnApply', 'btnNew', 'btnRestart', 'btnReplay', 'btnPlay', 'btnRecord', 'btnRender', 'btnAutoRecord', 'presetSelect']) {
+    for (const id of ['btnLoadSeed', 'btnRandomSeed', 'btnInteresting', 'btnFindScore', 'btnApply', 'btnNew', 'btnRestart', 'btnReplay', 'btnPlay', 'btnRecord', 'btnRender', 'btnAutoRecord', 'presetSelect']) {
       let off = rec || this.busy;
       if (id === 'btnRecord') off = off || !!this._recDisabled;                                  // live capture unsupported
       else if (id === 'btnRender') off = off || !this.canExport;                                 // WebCodecs unsupported
@@ -141,7 +142,7 @@ export class CreatorPanel {
       const presetId = e.target.value;
       if (presetId !== 'custom') this.generate(this.game.seed, resolveRaceConfig(presetId), presetId);
     };
-    $('minScore').oninput = (e) => { $('minScoreOut').textContent = e.target.value; };
+    $('minScore').oninput = (e) => { $('minScoreOut').textContent = e.target.value; $('btnFindScore').textContent = `Find ${e.target.value}+ race`; };
     $('maxCand').oninput = (e) => { $('maxCandOut').textContent = e.target.value; };
     $('btnInteresting').onclick = () => this.interesting();
     $('busyCancel').onclick = () => { if (this.abort) this.abort.abort(); };
@@ -214,18 +215,22 @@ export class CreatorPanel {
     this.showBusy('Testing races…', `0 / ${candidates}`);
     let out = null;
     try {
-      const { best, cancelled } = await findInterestingRace(cfg, {
+      const { best, metTarget, tried, cancelled } = await findInterestingRace(cfg, {
         candidates, threshold, signal: this.abort.signal,
         onProgress: ({ i, best: b }) => {
           this.showBusy('Testing races…', `${i} / ${candidates}   best ${b ? b.score : '—'}${b ? ' (' + b.seed + ')' : ''}`, i / candidates);
         },
       });
       if (cancelled) this.toast('Search cancelled');
-      else if (best) {
+      else if (metTarget) {
         this.game.loadGenerated(best.gen, presetId);
-        $('findMeta').innerHTML = `Selected seed <b class="mono">${best.seed}</b> · score <b>${best.score}</b>${best.score < threshold ? ' (best found, below target)' : ''}`;
+        $('findMeta').innerHTML = `Selected seed <b class="mono">${best.seed}</b> · score <b>${best.score}</b> · ${tried.length} tested`;
         out = best;
-      } else $('findMeta').textContent = 'No candidate found.';
+      } else {
+        const message = `No ${threshold}+ match in ${tried.length} seeds. ${best?.valid ? 'Best score was ' + best.score + '.' : 'No race passed validation.'}`;
+        $('findMeta').textContent = message;
+        this.toast(message);
+      }
     } catch (err) {
       console.error(err);
       this.toast('Search failed: ' + err.message);

@@ -6,7 +6,7 @@ import { randomSeedString } from '../core/RNG.js';
 
 const nextFrame = () => new Promise((r) => setTimeout(r, 0));
 
-export async function findInterestingRace(cfg, { candidates = 50, threshold = 70, onProgress, signal, seedSource = () => randomSeedString() } = {}) {
+export async function findInterestingRace(cfg, { candidates = 100, threshold = 80, onProgress, signal, seedSource = () => randomSeedString() } = {}) {
   let best = null;
   const tried = [];
   for (let i = 0; i < candidates && !signal?.aborted; i++) {
@@ -21,5 +21,6 @@ export async function findInterestingRace(cfg, { candidates = 50, threshold = 70
     await nextFrame();
   }
   const cancelled = !!signal?.aborted;
-  return { best: cancelled ? null : best, tried, cancelled };
+  const metTarget = !cancelled && !!best?.valid && best.score >= threshold;
+  return { best: cancelled ? null : best, metTarget, tried, cancelled };
 }

@@ -70,7 +70,7 @@ GENERATE → WATCH → (REPLAY) → RENDER → DOWNLOAD → NEW SEED
 4. **Render video** produces the file (see *Video export*). It is frame-perfect and
    does not need the tab to be visible. **Live capture** is the real-time fallback.
 5. **Generate interesting race** tests up to *N* random seeds headless, scores each
-   one, and loads the best (or the first that reaches the target score).
+   one, and loads the first qualifying race. If none meets the target, the current race stays loaded.
    **Cancel** keeps the race that was loaded when the search began.
    **Auto: find race + render** does both and can repeat it (**Batch**) to produce
    several different videos in a row.
@@ -246,9 +246,9 @@ until racers were taught to seek open holes.
 ## Entertainment score
 
 After the headless run, each race gets a 0–100 score. Every part is capped so one
-noisy statistic cannot saturate it, and the raw sum is stretched so a typical race
-scores about 60 and only races with tension, conflict *and* a dramatic finish
-reach 80+.
+noisy statistic cannot saturate it. After penalties, points are converted to a
+percentage of the available total. The conflict allowance accounts for blade
+availability and its kill limit.
 
 | Part | Max | Rewards |
 | --- | --- | --- |
@@ -258,16 +258,17 @@ reach 80+.
 | finish | 16 | runner-up close behind; winner barely ahead of the purple |
 | turnover | 8 | the lead changing hands |
 | puzzle | 6 | gates opened, the plug dug through |
-| depth | 8 | several racers reaching the late tower |
+| depth | 12 | several racers reaching the late tower |
 
 Penalties: an instant wipe, no winner, no progress, anti-stuck interventions, a
-timeout, dead air (more than 5 s without a notable event) and one racer leading
+timeout, the fraction of race time spent beyond five seconds between highlights
+(including lead changes), and one racer leading
 wire to wire. The breakdown is shown in the race report (creator UI only).
 
 **Generate interesting race** samples random seeds, simulates each one without
-rendering, keeps the best, and stops at the target score (default 70) or the
-candidate limit (default 50). It shows `Testing races… 18 / 50`, then the selected
-seed and its score.
+rendering. **Find 80+ race** beside Play uses the same search. The default budget
+is 100 candidates. If none qualifies, the panel reports the best score and auto-render
+stops.
 
 ## Visual style
 

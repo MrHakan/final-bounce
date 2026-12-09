@@ -2,6 +2,7 @@
 // browser (developer panel). No DOM required.
 import { generateLevel } from '../generation/LevelGenerator.js';
 import { validateStructure } from '../generation/LevelValidator.js';
+import { evaluateRace } from '../generation/EntertainmentEvaluator.js';
 import { buildCourseField } from '../generation/CourseField.js';
 import { Simulation } from '../core/Simulation.js';
 import { RNG, randomSeedString, seedFromIndex } from '../core/RNG.js';
@@ -56,6 +57,19 @@ function fingerprint(level) {
 function runFor(sim, seconds) { const n = Math.round(seconds / DT); for (let i = 0; i < n && !sim.ended; i++) sim.step(); return sim; }
 
 export const TESTS = [
+  ['lead changes break quiet stretches and sustained inactivity costs points', () => {
+    const cfg = resolveRaceConfig('expedition');
+    const gen = generateLevel('14964612894527886425', cfg);
+    const lead = { type: 'leadChange' };
+    const scoreWithBeats = (times) => evaluateRace({
+      ...gen.result, duration: 30, log: times.map((time) => ({ ...lead, time })),
+    }, gen.level, cfg);
+    const active = scoreWithBeats([5, 10, 15, 20, 25]);
+    const quiet = scoreWithBeats([]);
+    return (active.longestQuiet === 5 && active.penalties.deadAir === 0 &&
+      quiet.longestQuiet === 30 && quiet.penalties.deadAir === -20 && quiet.score < active.score) ||
+      'quiet-time penalty does not reflect the events';
+  }],
   ['64-bit seeds retain every digit through sharing and generation', () => {
     const cfg = resolveRaceConfig('expedition', { racers: 8, validateRace: false });
     const random = randomSeedString();

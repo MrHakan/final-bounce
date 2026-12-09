@@ -112,6 +112,35 @@ try {
   }
 
   {
+    const { ctx, page } = await newPage('seed=SEARCH&preset=expedition');
+    // Reproducible random-seed draws: zero clears 80, the next five miss 90.
+    await page.evaluate(() => {
+      let next = 0;
+      crypto.getRandomValues = (words) => { words.set([0, next++]); return words; };
+    });
+    await page.click('#btnFindScore');
+    await page.waitForFunction(() => !race.panel.busy);
+    check('search: quick action loads a qualifying race', await page.evaluate(() =>
+      race.game.seed === '00000000000000000000' && race.game.gen.score.score >= 80));
+    const missed = await page.evaluate(async () => {
+      const original = race.game.gen;
+      const url = location.href;
+      const min = document.getElementById('minScore');
+      min.value = '90';
+      min.dispatchEvent(new Event('input'));
+      document.getElementById('maxCand').value = '5';
+      let rendered = false;
+      race.panel.renderVideo = race.panel.recordRace = () => { rendered = true; };
+      await race.panel.autoRecord();
+      return !rendered && race.game.gen === original && location.href === url &&
+        document.getElementById('btnFindScore').textContent.includes('90+') &&
+        document.getElementById('findMeta').textContent.includes('No 90+ match in 5 seeds');
+    });
+    check('search: missing the threshold keeps the race and skips auto-render', missed);
+    await ctx.close();
+  }
+
+  {
     const { ctx, page, errors } = await newPage('seed=SHARE1&preset=short&cs=1.07');
     check('share: a link with custom settings selects Custom', await page.inputValue('#presetSelect') === 'custom');
     await page.evaluate(() => { race.panel.copy = (text) => { window.copiedText = text; }; });
@@ -261,7 +290,7 @@ try {
     const { ctx, page, errors } = await newPage('seed=E2E3&preset=short');
     await page.waitForFunction(() => document.getElementById('expFormat').options.length > 0);
     await page.selectOption('#recFps', '30');
-    await page.evaluate(() => { const s = document.getElementById('maxCand'); s.value = '5'; s.dispatchEvent(new Event('input', { bubbles: true })); });
+    await page.locator('#minScore').evaluate((el) => { el.value = '30'; el.dispatchEvent(new Event('input')); });
     await page.fill('#batchCount', '2');
     const names = [];
     page.on('download', (d) => names.push(d.suggestedFilename()));
