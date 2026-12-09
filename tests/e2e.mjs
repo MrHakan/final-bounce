@@ -34,12 +34,13 @@ const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gestur
 const results = [];
 const check = (name, ok, detail = '') => { results.push({ name, ok }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  ' + detail : ''}`); };
 
-async function newPage(query) {
+async function newPage(query, initScript) {
   const ctx = await browser.newContext({ viewport: { width: 1300, height: 1000 }, acceptDownloads: true });
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  if (initScript) await page.addInitScript(initScript);
   await page.goto(`${base}/?${query}`);
   await page.waitForFunction(() => window.race && document.getElementById('expFormat'), null, { timeout: 20000 });
   return { ctx, page, errors };
@@ -78,6 +79,60 @@ async function renderVia(page, formatId, fps) {
 }
 
 try {
+  {
+    const { ctx, page, errors } = await newPage('seed=SHARE1&preset=short&cs=1.07');
+    check('share: a link with custom settings selects Custom', await page.inputValue('#presetSelect') === 'custom');
+    await page.evaluate(() => { race.panel.copy = (text) => { window.copiedText = text; }; });
+    await page.locator('#cfgDifficulty').evaluate((select) => {
+      select.value = 'hard';
+      select.dispatchEvent(new Event('change'));
+    });
+    await page.click('#btnCopyLink');
+    const copied = new URL(await page.evaluate(() => window.copiedText));
+    check('share: copying before Apply preserves the loaded race URL', copied.search === new URL(page.url()).search && !copied.searchParams.has('d'));
+    await page.locator('#cfgDifficulty').evaluate((select) => { select.closest('details').open = true; });
+    await page.click('#btnApply');
+    const updated = new URL(page.url());
+    check('share: Apply keeps the base preset and unchanged URL overrides', updated.searchParams.get('preset') === 'short' && updated.searchParams.get('d') === 'hard' && updated.searchParams.get('cs') === '1.07');
+    const cancelled = await page.evaluate(async () => {
+      const { game, panel } = race;
+      const current = game.gen;
+      const url = location.href;
+      const show = panel.showBusy.bind(panel);
+      panel.showBusy = (title, text, progress) => {
+        show(title, text, progress);
+        if (progress > 0) document.getElementById('busyCancel').click();
+      };
+      const selected = await panel.interesting();
+      return !selected && game.gen === current && location.href === url && !panel.busy;
+    });
+    check('search: cancelling after a scored candidate keeps the loaded race', cancelled);
+    check('creator settings and search: no page errors', errors.length === 0, errors.join(' | '));
+    await ctx.close();
+  }
+
+  {
+    const { ctx, page, errors } = await newPage('seed=EARLYSTOP&preset=short', () => { window.VideoEncoder = undefined; });
+    await page.evaluate(() => {
+      race.panel.copy = (text) => { window.copiedText = text; };
+      const start = race.recorder.start.bind(race.recorder);
+      race.recorder.start = (options) => {
+        const capture = start(options);
+        queueMicrotask(() => document.getElementById('btnStopRec').click());
+        return capture;
+      };
+    });
+    await page.click('#btnRecord');
+    await page.waitForSelector('#exportBox:not([hidden])');
+    const stopped = await page.evaluate(() => !race.panel.busy && !race.recorder.active && race.game.state === 'GENERATED');
+    check('live capture: Stop during pre-roll finishes without starting the race', stopped);
+    await page.click('#btnNew');
+    await page.click('#btnCaption');
+    check('live capture: caption matches the saved clip after changing seeds without WebCodecs', await page.evaluate(() => window.copiedText?.startsWith('Race clip from seed EARLYSTOP.')));
+    check('live capture pre-roll: no page errors', errors.length === 0, errors.join(' | '));
+    await ctx.close();
+  }
+
   // ---- 1. export, decode and inspect (WebM and the MP4 container) ----
   const exportsByFormat = {};
   for (const fmt of ['webm-vp9', 'mp4-vp9']) {

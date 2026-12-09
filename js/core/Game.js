@@ -109,21 +109,19 @@ export class Game {
   }
 
   // ---------- level lifecycle ----------
-  generate(seed, raceConfig, presetId) {
-    this.seed = seed;
-    if (raceConfig) this.raceConfig = { ...raceConfig };
-    if (presetId) this.presetId = presetId;
+  generate(seed, raceConfig = this.raceConfig, presetId = this.presetId) {
     const t0 = performance.now();
-    const gen = generateLevel(seed, this.raceConfig, { forceTestRun: true });
+    const gen = generateLevel(seed, raceConfig, { forceTestRun: true });
     gen.ms = Math.round(performance.now() - t0);
-    return this.loadGenerated(gen);
+    return this.loadGenerated(gen, presetId);
   }
 
-  loadGenerated(gen) {
+  loadGenerated(gen, presetId = this.presetId) {
     if (!gen.level) throw new Error('Could not generate a valid course for seed ' + gen.seed);
     this.gen = gen;
     this.level = gen.level;
     this.seed = gen.level.seed;
+    this.presetId = presetId;
     this.raceConfig = { ...gen.level.config };
     this.renderer.setLevel(this.level);
     this.camera.setWorld(this.level.width, this.level.height, courseBounds(this.level), this.level.config.mapLength === 'long');
@@ -171,6 +169,7 @@ export class Game {
   }
 
   restart(autoplay = true) {
+    this.mode = 'live';
     this.resetRace();
     if (autoplay) this.play();
   }

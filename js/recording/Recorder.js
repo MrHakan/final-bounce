@@ -39,50 +39,64 @@ export class Recorder {
     this.canvas = canvas;
     this.audio = audioEngine;
     this.rec = null;
-    this.chunks = [];
-    this.mime = null;
-    this.startedAt = 0;
   }
 
   get active() { return !!this.rec && this.rec.state === 'recording'; }
 
   start({ fps = 60, mime = null, videoBitsPerSecond = 12_000_000 } = {}) {
+    if (this.rec) throw new Error('A recording is already in progress');
     const support = recordingSupport();
     if (!support.ok) throw new Error(support.reason);
-    const chosen = mime && support.mimes.includes(mime) ? mime : support.mimes[0];
-    const video = this.canvas.captureStream(fps);
-    const tracks = [...video.getVideoTracks()];
-    let hasAudio = false;
-    if (this.audio && this.audio.stream) {
-      for (const t of this.audio.stream.getAudioTracks()) { tracks.push(t); hasAudio = true; }
+    const chosen = support.mimes.includes(mime) ? mime : support.mimes[0];
+    const videoTracks = this.canvas.captureStream(fps).getVideoTracks();
+    let rec, hasAudio;
+    try {
+      const audioTracks = this.audio?.stream?.getAudioTracks() ?? [];
+      hasAudio = audioTracks.length > 0;
+      const stream = new MediaStream([...videoTracks, ...audioTracks]);
+      rec = new MediaRecorder(stream, { mimeType: chosen, videoBitsPerSecond, audioBitsPerSecond: 160_000 });
+      rec.start(250);
+    } catch (err) {
+      for (const track of videoTracks) track.stop();
+      throw err;
     }
-    const stream = new MediaStream(tracks);
-    this.chunks = [];
-    this.mime = chosen;
-    this.hasAudio = hasAudio;
-    this.rec = new MediaRecorder(stream, { mimeType: chosen, videoBitsPerSecond, audioBitsPerSecond: 160_000 });
-    this.rec.ondataavailable = (e) => { if (e.data && e.data.size) this.chunks.push(e.data); };
-    this.videoTrack = video.getVideoTracks()[0];
-    this.rec.start(250);
-    this.startedAt = performance.now();
-    return { mime: chosen, hasAudio };
+
+    const startedAt = performance.now();
+    const chunks = [];
+    const cleanup = () => {
+      if (this.rec !== rec) return;
+      for (const track of videoTracks) track.stop();
+      this.rec = null;
+    };
+    this.rec = rec;
+    this.finished = new Promise((resolve, reject) => {
+      rec.ondataavailable = (e) => { if (e.data?.size) chunks.push(e.data); };
+      rec.onstop = async () => {
+        try {
+          const duration = (performance.now() - startedAt) / 1000;
+          const container = containerOf(chosen);
+          let blob = new Blob(chunks, { type: chosen.split(';')[0] });
+          if (!blob.size) throw new Error('The recording contains no video data');
+          if (container === 'webm') blob = await fixWebmDuration(blob, duration * 1000);
+          resolve({ blob, mime: chosen, duration, hasAudio, container });
+        } catch (err) {
+          reject(err);
+        } finally {
+          cleanup();
+        }
+      };
+      rec.onerror = (e) => {
+        rec.onstop = null;
+        cleanup();
+        reject(e.error || new Error('Recording failed'));
+      };
+    });
+    return { mime: chosen, hasAudio, finished: this.finished };
   }
 
-  stop() {
-    return new Promise((resolve, reject) => {
-      if (!this.rec) { reject(new Error('Not recording')); return; }
-      const rec = this.rec;
-      rec.onstop = async () => {
-        let blob = new Blob(this.chunks, { type: this.mime.split(';')[0] });
-        const duration = (performance.now() - this.startedAt) / 1000;
-        if (this.videoTrack) this.videoTrack.stop();
-        this.rec = null;
-        const container = containerOf(this.mime);
-        if (container === 'webm') blob = await fixWebmDuration(blob, duration * 1000);
-        resolve({ blob, mime: this.mime, duration, hasAudio: this.hasAudio, container });
-      };
-      rec.onerror = (e) => reject(e.error || new Error('Recording failed'));
-      if (rec.state !== 'inactive') rec.stop();
-    });
+  async stop() {
+    if (!this.rec) throw new Error('Not recording');
+    if (this.rec.state !== 'inactive') this.rec.stop();
+    return this.finished;
   }
 }

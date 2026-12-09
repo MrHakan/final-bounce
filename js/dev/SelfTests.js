@@ -5,6 +5,7 @@ import { validateStructure } from '../generation/LevelValidator.js';
 import { buildCourseField } from '../generation/CourseField.js';
 import { Simulation } from '../core/Simulation.js';
 import { RNG, seedFromIndex } from '../core/RNG.js';
+import { buildQuery, parseQuery } from '../core/Share.js';
 import { LAYOUT, DT, resolveRaceConfig } from '../config/presets.js';
 import { makeWall } from '../entities/Wall.js';
 import { makeBarrier } from '../entities/Barrier.js';
@@ -55,6 +56,27 @@ function fingerprint(level) {
 function runFor(sim, seconds) { const n = Math.round(seconds / DT); for (let i = 0; i < n && !sim.ended; i++) sim.step(); return sim; }
 
 export const TESTS = [
+  ['custom race settings round-trip against their original preset', () => {
+    const cfg = resolveRaceConfig('long', { difficulty: 'hard', contestantSpeed: 1.07, weaponEnabled: false });
+    const link = buildQuery('SHARE-1', 'long', cfg);
+    const { seed, preset, overrides } = parseQuery(link);
+    const restored = resolveRaceConfig(preset, overrides);
+    return (seed === 'SHARE-1' && preset === 'long' && JSON.stringify(restored) === JSON.stringify(cfg)) || link;
+  }],
+  ['malformed link settings fall back to the selected preset', () => {
+    const { preset, overrides } = parseQuery('?preset=short&d=constructor&cx=bogus&rm=bogus&ds=Infinity&cs=&w=maybe&wk=0');
+    const cfg = resolveRaceConfig(preset, overrides);
+    const expected = resolveRaceConfig('short', { weaponKills: 0 });
+    return (JSON.stringify(cfg) === JSON.stringify(expected) && parseQuery('?preset=constructor').preset === null) || JSON.stringify(cfg);
+  }],
+  ['turning off race rejection keeps the first valid layout and still scores it', () => {
+    const cfg = resolveRaceConfig('short', { minDuration: 76, maxDuration: 77 });
+    const first = generateLevel('UNFILTERED', { ...cfg, validateRace: false });
+    const scored = generateLevel('UNFILTERED', { ...cfg, validateRace: false }, { forceTestRun: true });
+    const filtered = generateLevel('UNFILTERED', cfg, { forceTestRun: true, maxAttempts: 3 });
+    return (scored.accepted && scored.level.attempt === first.level.attempt && scored.result && scored.score &&
+      !scored.verdict.ok && !filtered.accepted && filtered.attempts === 3) || 'race rejection or scoring did not respect the setting';
+  }],
   ['same seed -> same map', () => {
     const cfg = resolveRaceConfig('medium');
     const a = generateLevel('SAME01', cfg), b = generateLevel('SAME01', cfg);

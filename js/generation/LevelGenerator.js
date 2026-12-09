@@ -309,8 +309,8 @@ export function generateLevel(seed, cfgIn, opts = {}) {
     const result = sim.runToEnd(PHYSICS.timeout + 5);
     const verdict = judgeRace(result, cfg);
     const score = evaluateRace(result, level, cfg);
-    const entry = { level, attempts: attempt + 1, rejected, result, score, verdict, accepted: verdict.ok };
-    if (verdict.ok) return entry;
+    const entry = { level, attempts: attempt + 1, rejected, result, score, verdict, accepted: !cfg.validateRace || verdict.ok };
+    if (entry.accepted) return entry;
     rejected.push({ attempt, reason: verdict.reason });
     if (!best || verdict.quality > best.verdict.quality) best = entry;
   }

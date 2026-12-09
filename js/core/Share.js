@@ -1,16 +1,30 @@
 // Shareable race links: ?seed=ABC123&preset=chaos[&d=hard&w=0...]
 // Only settings that differ from the preset are written, so links stay short.
-import { PRESETS, RACE_DEFAULTS, URL_KEYS, resolveRaceConfig } from '../config/presets.js';
+import { DIFFICULTIES, PRESETS, RACE_DEFAULTS, TOWER, URL_KEYS, resolveRaceConfig } from '../config/presets.js';
 import { normalizeSeed } from './RNG.js';
 
 const REVERSE = Object.fromEntries(Object.entries(URL_KEYS).map(([k, v]) => [v, k]));
+const OPTIONS = {
+  difficulty: Object.keys(DIFFICULTIES),
+  complexity: Object.keys(TOWER.standard.mid),
+  barrierDensity: ['low', 'medium', 'high'],
+  mapLength: Object.keys(TOWER),
+  raceMode: ['first', 'survivors'],
+};
 
 function encodeValue(v) { return typeof v === 'boolean' ? (v ? '1' : '0') : String(v); }
 function decodeValue(key, raw) {
   const def = RACE_DEFAULTS[key];
-  if (typeof def === 'boolean') return raw === '1' || raw === 'true';
-  if (typeof def === 'number') { const n = Number(raw); return Number.isFinite(n) ? n : def; }
-  return raw;
+  if (typeof def === 'boolean') {
+    if (raw === '1' || raw === 'true') return true;
+    if (raw === '0' || raw === 'false') return false;
+    return undefined;
+  }
+  if (typeof def === 'number') {
+    const n = raw.trim() ? Number(raw) : NaN;
+    return Number.isFinite(n) ? n : undefined;
+  }
+  return OPTIONS[key]?.includes(raw) ? raw : undefined;
 }
 
 export function buildQuery(seed, presetId, cfg) {
@@ -28,10 +42,12 @@ export function parseQuery(search) {
   const q = new URLSearchParams(search);
   const seed = normalizeSeed(q.get('seed') || '');
   const presetRaw = q.get('preset');
-  const preset = presetRaw && PRESETS[presetRaw] ? presetRaw : null;
+  const preset = Object.hasOwn(PRESETS, presetRaw) ? presetRaw : null;
   const overrides = {};
   for (const [short, key] of Object.entries(REVERSE)) {
-    if (q.has(short)) overrides[key] = decodeValue(key, q.get(short));
+    if (!q.has(short)) continue;
+    const value = decodeValue(key, q.get(short));
+    if (value !== undefined) overrides[key] = value;
   }
   return { seed: seed || null, preset, overrides };
 }

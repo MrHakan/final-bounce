@@ -1,5 +1,5 @@
 // Creator controls (DOM only). Nothing here is ever drawn into the canvas.
-import { PRESETS, RACE_DEFAULTS, resolveRaceConfig } from '../config/presets.js';
+import { PRESETS, URL_KEYS, resolveRaceConfig } from '../config/presets.js';
 import { randomSeedString, normalizeSeed } from '../core/RNG.js';
 import { GameState } from '../core/Game.js';
 import { shareUrl, buildQuery } from '../core/Share.js';
@@ -33,6 +33,7 @@ export class CreatorPanel {
     this.lastVideo = null;
     this.stopWaiter = null;
     this.busy = false;
+    this.draftConfig = { ...game.raceConfig };
   }
 
   init(presetId) {
@@ -103,7 +104,7 @@ export class CreatorPanel {
     badge.className = 'badge' + (s === 'RENDERING' ? ' rendering' : s === 'RECORDING' ? ' recording' : s === 'RUNNING' || s === 'REPLAY' || s === 'COUNTDOWN' ? ' running' : s === 'FINISHED' ? ' finished' : '');
     const playing = (g.state === GameState.RUNNING || g.state === GameState.COUNTDOWN) && !g.paused;
     $('btnPlay').textContent = playing ? 'Pause' : g.state === GameState.FINISHED ? 'Replay' : 'Play';
-    const rec = this.recorder.active;
+    const rec = g.recording && !g.exporting;
     for (const id of ['btnLoadSeed', 'btnRandomSeed', 'btnRegenerate', 'btnInteresting', 'btnApply', 'btnNew', 'btnRestart', 'btnReplay', 'btnPlay', 'btnRecord', 'btnRender', 'btnAutoRecord', 'presetSelect']) {
       let off = rec || this.busy;
       if (id === 'btnRecord') off = off || !!this._recDisabled;                                  // live capture unsupported
@@ -111,7 +112,9 @@ export class CreatorPanel {
       else if (id === 'btnAutoRecord') off = off || (!this.canExport && !!this._recDisabled);    // neither path works
       $(id).disabled = off;
     }
-    $('btnStopRec').disabled = !rec;
+    $('seedInput').disabled = this.busy;
+    for (const [id] of Object.values(CFG_FIELDS)) $(id).disabled = this.busy;
+    $('btnStopRec').disabled = !this.stopWaiter;
     $('btnCancelRender').disabled = !this.exporting;
     $('recDot').hidden = !rec;
     document.body.classList.toggle('is-recording', rec);
@@ -125,11 +128,13 @@ export class CreatorPanel {
     $('btnRandomSeed').onclick = () => this.newSeed();
     $('btnRegenerate').onclick = () => this.generate(this.game.seed);
     $('btnCopySeed').onclick = () => this.copy(this.game.seed, 'Seed copied');
-    $('btnCopyLink').onclick = () => this.copy(shareUrl(this.game.seed, this.presetKey(), this.game.raceConfig), 'Share link copied');
+    $('btnCopyLink').onclick = () => {
+      const { seed, presetId, raceConfig } = this.game;
+      this.copy(shareUrl(seed, presetId, raceConfig), 'Share link copied');
+    };
     $('presetSelect').onchange = (e) => {
-      if (e.target.value === 'custom') return;
-      this.writeConfig(resolveRaceConfig(e.target.value));
-      this.generate(this.game.seed);
+      const presetId = e.target.value;
+      if (presetId !== 'custom') this.generate(this.game.seed, resolveRaceConfig(presetId), presetId);
     };
     $('minScore').oninput = (e) => { $('minScoreOut').textContent = e.target.value; };
     $('maxCand').oninput = (e) => { $('maxCandOut').textContent = e.target.value; };
@@ -137,7 +142,11 @@ export class CreatorPanel {
     $('busyCancel').onclick = () => { if (this.abort) this.abort.abort(); };
   }
 
-  presetKey() { const v = $('presetSelect').value; return v === 'custom' ? 'medium' : v; }
+  syncPreset() {
+    const presetId = this.game.presetId;
+    const preset = resolveRaceConfig(presetId);
+    $('presetSelect').value = Object.keys(URL_KEYS).some((key) => preset[key] !== this.draftConfig[key]) ? 'custom' : presetId;
+  }
 
   async copy(text, msg) {
     try { await navigator.clipboard.writeText(text); this.toast(msg); }
@@ -152,12 +161,14 @@ export class CreatorPanel {
 
   newSeed() { this.generate(randomSeedString()); }
 
-  generate(seed, cfg = this.readConfig()) {
+  generate(seed, cfg = this.readConfig(), presetId = this.game.presetId) {
+    if (this.busy) return;
     try {
-      this.game.generate(seed, cfg, this.presetKey());
+      this.game.generate(seed, cfg, presetId);
     } catch (err) {
       console.error(err);
       this.toast('Generation failed: ' + err.message);
+      this.syncPreset();
     }
   }
 
@@ -165,6 +176,8 @@ export class CreatorPanel {
     const g = this.game;
     $('seedInput').value = g.seed;
     this.writeConfig(g.raceConfig);
+    this.syncPreset();
+    $('findMeta').textContent = '';
     const parts = [
       `Seed <b class="mono">${g.seed}</b>`,
       `${g.level.route.length} halls`,
@@ -173,7 +186,7 @@ export class CreatorPanel {
     if (gen.ms !== undefined) parts.push(`${gen.ms} ms`);
     if (gen.score) parts.push(`score <b>${gen.score.score}</b>`);
     $('genMeta').innerHTML = parts.join(' · ') + (gen.accepted === false ? '<br><span class="warn">No attempt passed validation — showing the best candidate.</span>' : '');
-    try { history.replaceState(null, '', '?' + buildQuery(g.seed, this.presetKey(), g.raceConfig)); } catch { /* file:// etc. */ }
+    try { history.replaceState(null, '', '?' + buildQuery(g.seed, g.presetId, g.raceConfig)); } catch { /* file:// etc. */ }
     this.syncState();
   }
 
@@ -192,20 +205,20 @@ export class CreatorPanel {
     this.busy = true; this.syncState();
     this.abort = new AbortController();
     const cfg = this.readConfig();
+    const presetId = this.game.presetId;
     const candidates = Number($('maxCand').value), threshold = Number($('minScore').value);
     this.showBusy('Testing races…', `0 / ${candidates}`);
     let out = null;
     try {
-      const { best } = await findInterestingRace(cfg, {
+      const { best, cancelled } = await findInterestingRace(cfg, {
         candidates, threshold, signal: this.abort.signal,
         onProgress: ({ i, best: b }) => {
           this.showBusy('Testing races…', `${i} / ${candidates}   best ${b ? b.score : '—'}${b ? ' (' + b.seed + ')' : ''}`, i / candidates);
         },
       });
-      if (best) {
-        best.gen.ms = undefined;
-        this.game.presetId = this.presetKey();
-        this.game.loadGenerated(best.gen);
+      if (cancelled) this.toast('Search cancelled');
+      else if (best) {
+        this.game.loadGenerated(best.gen, presetId);
         $('findMeta').innerHTML = `Selected seed <b class="mono">${best.seed}</b> · score <b>${best.score}</b>${best.score < threshold ? ' (best found, below target)' : ''}`;
         out = best;
       } else $('findMeta').textContent = 'No candidate found.';
@@ -222,35 +235,24 @@ export class CreatorPanel {
 
   // ---------- race config ----------
   bindConfig() {
-    for (const [, [id, kind]] of Object.entries(CFG_FIELDS)) {
+    for (const [key, [id, kind]] of Object.entries(CFG_FIELDS)) {
       const el = $(id);
       const out = $(id + 'Out');
-      el.addEventListener('input', () => {
-        if (out) out.textContent = Number(el.value).toFixed(2) + '×';
-        $('presetSelect').value = 'custom';
+      el.addEventListener(kind === 'range' ? 'input' : 'change', () => {
+        if (kind === 'check') this.draftConfig[key] = el.checked;
+        else if (kind === 'range' || kind === 'number') this.draftConfig[key] = Number(el.value);
+        else this.draftConfig[key] = el.value;
+        if (out) out.textContent = this.draftConfig[key].toFixed(2) + '×';
+        this.syncPreset();
       });
-      if (kind === 'check' || kind === 'select' || kind === 'number') el.addEventListener('change', () => { $('presetSelect').value = 'custom'; });
     }
     $('btnApply').onclick = () => this.generate(this.game.seed);
   }
 
-  readConfig() {
-    const cfg = { ...RACE_DEFAULTS, ...(this.game.raceConfig || {}) };
-    for (const [key, [id, kind]] of Object.entries(CFG_FIELDS)) {
-      const el = $(id);
-      if (kind === 'check') cfg[key] = el.checked;
-      else if (kind === 'range' || kind === 'number') cfg[key] = Number(el.value);
-      else cfg[key] = el.value;
-    }
-    const p = $('presetSelect').value;
-    if (p !== 'custom') {
-      const base = resolveRaceConfig(p);
-      cfg.minDuration = base.minDuration; cfg.maxDuration = base.maxDuration;
-    }
-    return cfg;
-  }
+  readConfig() { return { ...this.draftConfig }; }
 
   writeConfig(cfg) {
+    this.draftConfig = { ...cfg };
     for (const [key, [id, kind]] of Object.entries(CFG_FIELDS)) {
       const el = $(id);
       if (kind === 'check') el.checked = !!cfg[key];
@@ -335,37 +337,50 @@ export class CreatorPanel {
     $('btnStopRec').onclick = () => { if (this.stopWaiter) this.stopWaiter('manual'); };
     $('btnAutoRecord').onclick = () => this.autoRecord();
     $('btnDownload').onclick = () => { if (this.lastVideo) downloadBlob(this.lastVideo.blob, this.lastVideo.filename); };
+    $('btnCaption').onclick = () => { if (this.lastVideo) this.copy(this.lastVideo.caption, 'Caption copied'); };
     $('btnMp4').onclick = () => this.toMp4();
   }
 
   async recordRace() {
-    if (!this.support.ok || this.recorder.active) return;
-    this.audio.ensure();
-    if (this.audio.ctx && this.audio.ctx.state !== 'running') { try { await this.audio.ctx.resume(); } catch { /* ignore */ } }
+    if (this.busy || !this.support.ok || this.recorder.active) return;
     const g = this.game;
-    g.resetRace();
+    this.busy = true;
+    this.syncState();
+    let out, why, result;
     try {
-      this.recorder.start({ fps: Number($('recFps').value), mime: $('recFormat').value, videoBitsPerSecond: Number($('recBitrate').value) });
+      const ctx = this.audio.ensure();
+      if (ctx && ctx.state === 'suspended') await ctx.resume().catch(() => {});
+      g.restart(false);
+      g.render();
+      const { finished } = this.recorder.start({ fps: Number($('recFps').value), mime: $('recFormat').value, videoBitsPerSecond: Number($('recBitrate').value) });
+      const stopRequested = new Promise((resolve) => {
+        this.stopWaiter = (reason) => {
+          this.stopWaiter = null;
+          this.syncState();
+          resolve(reason);
+        };
+      });
+      finished.then(() => this.stopWaiter?.('ended'), () => this.stopWaiter?.('failed'));
+      g.recording = true;
+      this.syncState();
+      // Keep a drawn start frame even when Stop is pressed during the pre-roll.
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      if (this.stopWaiter) g.play();
+      why = await stopRequested;
+      if (why === 'complete') await new Promise((resolve) => setTimeout(resolve, 200));
+      result = g.sim.ended ? g.sim.result() : null;
+      out = this.recorder.active ? await this.recorder.stop() : await finished;
     } catch (err) {
-      this.toast('Could not start recording: ' + err.message);
+      this.toast('Recording failed: ' + err.message);
       return;
+    } finally {
+      this.stopWaiter = null;
+      g.recording = false;
+      this.busy = false;
+      this.syncState();
     }
-    g.recording = true;
-    this.syncState();
-    // Tiny pre-roll so the first encoded frame is the fully drawn course.
-    await new Promise((r) => setTimeout(r, 120));
-    g.play();
-    this.syncState();
-    const why = await new Promise((resolve) => { this.stopWaiter = resolve; });
-    this.stopWaiter = null;
-    if (why === 'complete') await new Promise((r) => setTimeout(r, 200));
-    let out;
-    try { out = await this.recorder.stop(); } catch (err) { this.toast('Recording failed: ' + err.message); }
-    g.recording = false;
-    this.syncState();
-    if (!out) return;
-    const winner = g.sim && g.sim.winner ? g.sim.winner : 'none';
-    out.filename = `final-bounce-${g.seed}-${winner}.${out.container}`;
+    out.filename = `final-bounce-${g.seed}-${result?.winner || 'none'}.${out.container}`;
+    out.caption = this.caption(g.seed, result);
     this.lastVideo = out;
     $('exportBox').hidden = false;
     $('exportMeta').innerHTML = `<b>${out.filename}</b><br>${(out.blob.size / 1e6).toFixed(1)} MB · ${out.duration.toFixed(1)} s · ${out.mime}${out.hasAudio ? ' · with audio' : ' · <span class="warn">no audio track</span>'}${why === 'manual' ? ' · stopped manually' : ''}`;
@@ -428,15 +443,14 @@ export class CreatorPanel {
     $('recSupport').className = 'meta';
     $('btnRender').onclick = () => this.renderVideo();
     $('btnCancelRender').onclick = () => { if (this.abort) this.abort.abort(); };
-    $('btnCaption').onclick = () => this.copy(this.caption(), 'Caption copied');
     this.syncState();
   }
 
-  caption() {
-    const g = this.game;
-    const r = g.gen && g.gen.result;
-    const name = r && r.winner ? r.winner.toUpperCase() : null;
-    const line1 = name ? `${name} wins seed ${g.seed} in ${r.winTime.toFixed(1)}s.` : `Nobody escapes seed ${g.seed}.`;
+  caption(seed, result) {
+    let line1 = `Race clip from seed ${seed}.`;
+    if (result) {
+      line1 = result.winner ? `${result.winner.toUpperCase()} wins seed ${seed} in ${result.winTime.toFixed(1)}s.` : `Nobody escapes seed ${seed}.`;
+    }
     return `${line1}\nEach color breaks only its own bricks. Which color would you pick for the next one?\n#physics #simulation #satisfying #survival #marblerace`;
   }
 
@@ -477,6 +491,7 @@ export class CreatorPanel {
         }
       }
       out.filename = `final-bounce-${g.seed}-${g.gen.result && g.gen.result.winner ? g.gen.result.winner : 'none'}.${out.container}`;
+      out.caption = this.caption(g.seed, g.gen.result);
       this.lastVideo = out;
       $('exportBox').hidden = false;
       $('exportMeta').innerHTML = `<b>${out.filename}</b><br>${(out.size / 1e6).toFixed(1)} MB · ${out.duration.toFixed(1)} s · ${out.fps} fps · ${out.label} · frame-perfect · rendered in ${out.renderSeconds.toFixed(0)} s`;

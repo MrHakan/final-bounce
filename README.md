@@ -71,6 +71,7 @@ GENERATE → WATCH → (REPLAY) → RENDER → DOWNLOAD → NEW SEED
    does not need the tab to be visible. **Live capture** is the real-time fallback.
 5. **Generate interesting race** tests up to *N* random seeds headless, scores each
    one, and loads the best (or the first that reaches the target score).
+   **Cancel** keeps the race that was loaded when the search began.
    **Auto: find race + render** does both and can repeat it (**Batch**) to produce
    several different videos in a row.
 
@@ -101,6 +102,10 @@ A race is fully defined by **seed + race settings**. The settings under *Race
 settings* are part of the replay key and are written into share links
 (`?seed=7D92A1&preset=chaos&d=hard&w=0`). Settings under *View* and *Sound* are
 presentation only.
+
+Share links use the settings of the loaded race. Apply edits under *Race settings*
+before sharing them. With *Reject bad races* off, generation keeps the first
+structurally valid layout and still simulates it to calculate a score.
 
 How determinism is kept:
 

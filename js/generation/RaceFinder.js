@@ -9,8 +9,7 @@ const nextFrame = () => new Promise((r) => setTimeout(r, 0));
 export async function findInterestingRace(cfg, { candidates = 50, threshold = 70, onProgress, signal, seedSource = () => randomSeedString() } = {}) {
   let best = null;
   const tried = [];
-  for (let i = 0; i < candidates; i++) {
-    if (signal && signal.aborted) break;
+  for (let i = 0; i < candidates && !signal?.aborted; i++) {
     const seed = seedSource(i);
     const gen = generateLevel(seed, cfg, { forceTestRun: true });
     const score = gen.score ? gen.score.score : 0;
@@ -21,5 +20,6 @@ export async function findInterestingRace(cfg, { candidates = 50, threshold = 70
     if (best && best.valid && best.score >= threshold) break;
     await nextFrame();
   }
-  return { best, tried };
+  const cancelled = !!signal?.aborted;
+  return { best: cancelled ? null : best, tried, cancelled };
 }
