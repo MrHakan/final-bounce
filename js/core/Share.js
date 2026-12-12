@@ -1,5 +1,5 @@
 // Shareable race links: ?seed=ABC123&preset=chaos[&d=hard&w=0...]
-// Seeded links predate Alive. Write p=1 for it, omit Classic as before.
+// Seeded links predate attacks. Always write the mode unless it's Classic.
 import { DIFFICULTIES, PRESETS, RACE_DEFAULTS, TOWER, URL_KEYS, resolveRaceConfig } from '../config/presets.js';
 import { normalizeSeed } from './RNG.js';
 
@@ -34,7 +34,9 @@ export function buildQuery(seed, presetId, cfg) {
   const base = resolveRaceConfig(presetId);
   for (const [key, short] of Object.entries(URL_KEYS)) {
     if (key === 'purple') {
-      if (cfg.purple === 'alive') q.set(short, '1');
+      const mode = cfg.purple ?? base.purple;
+      if (mode === 'hunter') q.set(short, '2');
+      if (mode === 'alive') q.set(short, '1');
     } else if (cfg[key] !== undefined && cfg[key] !== base[key]) q.set(short, encodeValue(cfg[key]));
   }
   return q.toString();
@@ -49,6 +51,7 @@ export function parseQuery(search) {
   for (const [short, key] of Object.entries(REVERSE)) {
     if (!q.has(short)) continue;
     if (key === 'purple') {
+      if (q.get(short) === '2') overrides.purple = 'hunter';
       if (q.get(short) === '1') overrides.purple = 'alive';
       continue;
     }

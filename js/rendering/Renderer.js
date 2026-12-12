@@ -36,6 +36,7 @@ export const PALETTE = {
 export const FONT_LABEL = '"Barlow Condensed", "Arial Narrow", "Roboto Condensed", sans-serif';
 export const FONT_MONO = '"IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace';
 
+const TIER_COLOR = { common: '#ded7ef', uncommon: '#80e7a2', rare: '#65caff', epic: '#db9aff', legendary: '#ffca54' };
 const GRID = 24;
 const TRAIL_LEN = 8;
 const ease = (t) => 1 - (1 - t) * (1 - t); // quick ease-out, no overshoot
@@ -251,6 +252,31 @@ export class Renderer {
     ctx.globalAlpha = 1;
   }
 
+  drawAttack(dz) {
+    const { ctx } = this;
+    const { cols } = dz.field;
+    const { arrival, phase, sweep } = dz;
+    const tell = phase === 'tell', receding = phase === 'recover';
+    // Merge translucent tiles. A single path avoids dark seams at close zoom.
+    ctx.beginPath();
+    for (const [i, at] of arrival) {
+      if (receding && at > dz.recede) continue;
+      ctx.rect(i % cols * TILE, Math.floor(i / cols) * TILE, TILE, TILE);
+    }
+    ctx.fillStyle = PALETTE.purple;
+    ctx.globalAlpha = receding ? 0.24 : 0.16 + dz.charge * 0.24;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    if (receding) return;
+    for (const [i, at] of arrival) {
+      const edge = !arrival.has(i - 1) || !arrival.has(i + 1) || !arrival.has(i - cols) || !arrival.has(i + cols);
+      const hit = !tell && at <= sweep;
+      if (!edge && !hit) continue;
+      ctx.fillStyle = !hit ? PALETTE.purpleEdge : edge || sweep - at < 0.09 ? PALETTE.purpleCrest : PALETTE.purple;
+      ctx.fillRect(i % cols * TILE, Math.floor(i / cols) * TILE, TILE + 0.25, TILE + 0.25);
+    }
+  }
+
   // Stepped purple. In a tell the shaded floor and the solid line show exactly
   // how far the lunge will go (the committed endpoint, not a hitbox).
   drawDanger(sim, vis, main) {
@@ -305,7 +331,9 @@ export class Renderer {
     drawRuns(-Infinity, d - band);
     ctx.fillStyle = PALETTE.purpleEdge;
     drawRuns(d - band, d);
-    if (tell || surge) {
+    if (dz.spec && (tell || dz.phase === 'strike' || dz.phase === 'recover')) {
+      this.drawAttack(dz, sim.tick);
+    } else if (tell || surge) {
       // Shade the floor it is about to take (darker as the tell charges), then
       // a solid stepped line where it stops. 6 px keeps diagonal lines unbroken.
       ctx.globalAlpha = surge ? 0.32 : 0.1 + Math.floor(dz.charge * 3) * 0.08;
@@ -685,18 +713,24 @@ export class Renderer {
     if (sim && view.hud) this.drawHudStrip(sim);
     // The leader camera can leave the whole front off screen, even in a tell.
     const dz = sim?.danger;
-    if (dz && !sim.ended && (dz.phase === 'tell' || dz.phase === 'surge')) {
+    if (dz && !sim.ended && (dz.phase === 'tell' || dz.phase === 'surge' || dz.phase === 'strike')) {
       const { ctx } = this;
-      const charge = dz.phase === 'surge' ? 1 : dz.charge;
+      const charge = dz.phase === 'tell' ? dz.charge : 1;
       const x = VIEW_W / 2;
+      const half = dz.spec ? 70 : 48;
       ctx.fillStyle = PALETTE.purple;
-      ctx.fillRect(x - 48, 39, 96, 24);
+      ctx.fillRect(x - half, 39, half * 2, 24);
       ctx.fillStyle = PALETTE.purpleEdge;
-      ctx.fillRect(x - 48, 39, 96 * charge, 24);
-      this.text('SURGE', x, 51, { size: 16, align: 'center', spacing: 1 });
+      ctx.fillRect(x - half, 39, half * 2 * charge, 24);
+      this.text(dz.spec ? dz.spec.name.toUpperCase() : 'SURGE', x, 51, { size: 16, align: 'center', spacing: 1 });
       for (let i = 0; i < 3; i++) {
         ctx.fillStyle = charge >= i / 3 ? PALETTE.wall : PALETTE.purpleEdge;
-        for (const side of [-1, 1]) ctx.fillRect(x + side * (40 - i * 6) - 2, 47, 4, 8);
+        for (const side of [-1, 1]) ctx.fillRect(x + side * (half - 8 - i * 6) - 2, 47, 4, 8);
+      }
+      if (dz.spec && view.textOverlays) {
+        const { name, tier } = dz.spec;
+        this.richText([[`PURPLE: ${name.toUpperCase()}  `, PALETTE.text], [tier.toUpperCase(), TIER_COLOR[tier]]],
+          x, 130, { size: 21 });
       }
     }
     if (pres) this.drawPresentation(frame);

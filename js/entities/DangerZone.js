@@ -11,7 +11,7 @@ export class DangerZone {
     this.field = field;
     this.dist = 0;            // current front, in course px
     this.rate = 0;
-    this.alive = params.mode === 'alive';
+    this.alive = params.mode === 'alive' || params.mode === 'hunter';
     this.limit = this.alive ? field.finishDanger - 16 : field.totalLength - 34;
     this.phase = 'chase';
     this.target = null;

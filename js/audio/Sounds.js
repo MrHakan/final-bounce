@@ -133,6 +133,33 @@ export const SOUNDS = {
       return tone(e, t, { freq: 160, to: 55, decay: 0.28, gain: 0.14 });
     },
   },
+  attackTell: {
+    throttle: 1, priority: true,
+    play(e, t, { attack }) {
+      if (attack === 'lunge') return SOUNDS.inhale.play(e, t);
+      // A whistle, two bites, a low swell, then a rising triple pulse.
+      const [freq, to, pulses, rise] = {
+        lash: [330, 980, 1, 0.48], jaws: [180, 96, 2, 0.18],
+        wave: [65, 240, 1, 0.92], eruption: [84, 280, 3, 0.22],
+      }[attack];
+      for (let i = 0; i < pulses; i++) {
+        tone(e, t + i * 0.4, { type: 'triangle', freq, to: to + i * 80, attack: rise, decay: 0.25, gain: 0.085 });
+      }
+      return (pulses - 1) * 0.4 + rise + 0.25;
+    },
+  },
+  attack: {
+    throttle: 1, priority: true,
+    play(e, t, { attack }) {
+      if (attack === 'lunge') return SOUNDS.surge.play(e, t);
+      const [freq, decay, gain] = {
+        lash: [2800, 0.16, 0.1], jaws: [1700, 0.24, 0.13],
+        wave: [750, 0.45, 0.16], eruption: [440, 0.6, 0.18],
+      }[attack];
+      noise(e, t, { freq, to: 200, gain, decay });
+      return tone(e, t, { freq: freq / 4, to: 48, decay, gain });
+    },
+  },
   purpleDeath: {
     throttle: 0.1, priority: true,
     play(e, t) {

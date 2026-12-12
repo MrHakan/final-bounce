@@ -75,7 +75,7 @@ export const DIFFICULTIES = {
 
 export const RACE_DEFAULTS = {
   difficulty: 'normal',
-  purple: 'alive',        // 'alive' | 'classic'
+  purple: 'hunter',       // 'hunter' | 'alive' | 'classic'
   dangerSpeed: 1.0,        // multiplier on the purple schedule
   contestantSpeed: 1.0,    // multiplier on base speed
   complexity: 'medium',

@@ -5,7 +5,7 @@ import { validateStructure } from '../generation/LevelValidator.js';
 import { evaluateRace } from '../generation/EntertainmentEvaluator.js';
 import { buildCourseField } from '../generation/CourseField.js';
 import { Simulation } from '../core/Simulation.js';
-import { RNG, randomSeedString, seedFromIndex } from '../core/RNG.js';
+import { RNG, hashSeed, randomSeedString, seedFromIndex } from '../core/RNG.js';
 import { buildQuery, parseQuery } from '../core/Share.js';
 import { LAYOUT, DT, resolveRaceConfig } from '../config/presets.js';
 import { makeWall } from '../entities/Wall.js';
@@ -110,16 +110,31 @@ export const TESTS = [
     }
     return true;
   }],
-  ['purple defaults to Alive but old seeded links stay Classic', () => {
+  ['purple defaults to Hunter and old seeded links keep their modes', () => {
     const mode = (query) => {
       const { preset, overrides } = parseQuery(query);
       return resolveRaceConfig(preset, overrides).purple;
     };
-    if (mode('') !== 'alive' || mode('?preset=short') !== 'alive') return 'fresh race not Alive';
+    if (mode('') !== 'hunter' || mode('?preset=short') !== 'hunter') return 'fresh race not Hunter';
     if (mode('?seed=ABC123&preset=medium') !== 'classic' || mode('?seed=ABC123') !== 'classic') return 'legacy replay changed';
-    for (const purple of ['classic', 'alive']) {
+    for (const [purple, p] of [['classic', null], ['alive', '1'], ['hunter', '2']]) {
       const link = buildQuery('ABC123', 'medium', resolveRaceConfig('medium', { purple }));
-      if (mode(link) !== purple || link.includes('&p=1') !== (purple === 'alive')) return link;
+      if (mode(link) !== purple || new URLSearchParams(link).get('p') !== p) return link;
+    }
+    return true;
+  }],
+  ['Alive and Classic match 100 medium results, logs and scores each (bece98d)', () => {
+    for (const [purple, expected] of [
+      ['alive', '1770629848:3127287964:1007276570:1601524069'],
+      ['classic', '2724369254:1806732657:2999772918:1333756293'],
+    ]) {
+      const cfg = resolveRaceConfig('medium', { purple });
+      let digest = '';
+      for (let i = 0; i < 100; i++) {
+        const { result, score } = generateLevel(seedFromIndex('PARITY', i), cfg);
+        digest = hashSeed(digest + JSON.stringify([result, score])).join(':');
+      }
+      if (digest !== expected) return `${purple}: ${digest}`;
     }
     return true;
   }],
@@ -174,16 +189,25 @@ export const TESTS = [
     const s = (log) => log.map((e) => `${e.tick}:${e.type}:${e.actor || ''}:${e.target || ''}`).join('|');
     return (la.length > 0 && s(la) === s(lb)) || 'timelines differ';
   }],
-  ['Alive purple is deterministic at 30, 59.94 and 144 fps', () => {
-    const lvl = generateLevel('FPS001', resolveRaceConfig('short', { purple: 'alive' })).level;
+  ...['alive', 'hunter'].map((purple) => [`${purple} is deterministic at 30, 59.94 and 144 fps`, () => {
+    const lvl = generateLevel('FPS001', resolveRaceConfig('short', { purple })).level;
     const run = (frameDt) => {
       const sim = new Simulation(lvl); let acc = 0; let guard = 0;
       while (!sim.ended && guard++ < 1e6) { acc += frameDt; while (acc >= DT && !sim.ended) { sim.step(); acc -= DT; } }
       return sim.result();
     };
     const a = run(1 / 30), b = run(1 / 144), c = run(1 / 59.94);
-    if (!a.log.some((e) => e.type === 'surge')) return 'race did not exercise a surge';
+    const strike = purple === 'alive' ? 'surge' : 'attack';
+    if (!a.log.some((e) => e.type === strike)) return `race did not exercise ${strike}`;
     return (JSON.stringify(a) === JSON.stringify(b) && JSON.stringify(a) === JSON.stringify(c)) || 'results depend on frame dt';
+  }]),
+  ['Hunter rewards rarer escapes and kills, not warnings', () => {
+    const cfg = resolveRaceConfig('medium');
+    const { level, result } = generateLevel('SCORE', cfg);
+    const parts = (tier, type) => evaluateRace({ ...result, log: [{ type, tier, time: 6, actor: result.winner }] }, level, cfg).parts;
+    return (parts('legendary', 'attackTell').tension === 0 &&
+      parts('rare', 'attackEscape').tension > parts('common', 'attackEscape').tension &&
+      parts('epic', 'dangerDeath').conflict > parts('uncommon', 'dangerDeath').conflict) || 'incorrect tier bonus';
   }],
   ['only a close surge escape survived for 1.5s adds tension', () => {
     const cfg = resolveRaceConfig('medium');
@@ -197,19 +221,19 @@ export const TESTS = [
       score([{ ...escape, type: 'surge' }], null) === 0) || 'incorrect escape credit';
   }],
   ['Alive purple holds below a locked eight-racer puzzle even at top speed', () => {
-    const cfg = resolveRaceConfig('chaos', { racers: 8, dangerSpeed: 1.6, contestantSpeed: 0.8, validateRace: false });
+    const cfg = resolveRaceConfig('chaos', { purple: 'alive', racers: 8, dangerSpeed: 1.6, contestantSpeed: 0.8, validateRace: false });
     const sim = runFor(new Simulation(generateLevel('80W40F', cfg).level), 10);
     return (sim.stallCols.some((col) => col.every((b) => b.alive)) && sim.danger.dist === 20 &&
       sim.aliveCount === 8 && !sim.log.some((e) => e.type === 'surgeTell')) || 'unsafe start';
   }],
   ['Alive purple backs off at the finish instead of pinning survivors in a side pocket', () => {
-    const cfg = resolveRaceConfig('medium', { validateRace: false });
+    const cfg = resolveRaceConfig('medium', { purple: 'alive', validateRace: false });
     const sim = new Simulation(generateLevel('8G8M6A', cfg).level);
     sim.runToEnd();
     return (sim.winner && sim.danger.dist <= sim.danger.limit - 36) || 'front did not release the racers';
   }],
   ['Alive purple warns before a lethal surge', () => {
-    const sim = new Simulation(generateLevel('71X7P9', resolveRaceConfig('medium')).level);
+    const sim = new Simulation(generateLevel('71X7P9', resolveRaceConfig('medium', { purple: 'alive' })).level);
     let warned = 0;
     while (!sim.ended) {
       sim.step();
@@ -222,7 +246,7 @@ export const TESTS = [
     return 'fixture did not exercise a lethal surge';
   }],
   ['Alive purple gives a full tell before a bounded surge and keeps the finish clear', () => {
-    const sim = new Simulation(generateLevel('ABC123', resolveRaceConfig('medium')).level);
+    const sim = new Simulation(generateLevel('ABC123', resolveRaceConfig('medium', { purple: 'alive' })).level);
     const d = sim.danger, f = sim.field, end = sim.level.finish;
     let tell = null, launches = 0;
     while (!sim.ended) {
