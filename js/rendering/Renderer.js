@@ -745,8 +745,31 @@ export class Renderer {
         ctx.globalAlpha = 1;
       });
     }
+    if (pres.lastWords) this.drawLastWords(pres.lastWords);
     if (pres.card) this.drawResult(pres.card, sim);
     if (pres.coverText) this.text(pres.coverText, cx, 170, { size: 40, align: 'center', outline: 5, spacing: 1.5 });
+  }
+
+  // Last words: a racer's speech bubble in the moment before it dies.
+  // Screen space, drawn over the race and under the result card.
+  //   lw.id/name/color/light/dark : the racer's colour
+  //   lw.persona : PERSONAS entry (js/config/personas.js); persona.bubble is the style key
+  //   lw.text    : the finished line (case already applied)
+  //   lw.shown   : characters typed so far (0..text.length)
+  //   lw.age, lw.dur : seconds since the bubble opened / how long it stays
+  //   lw.x, lw.y : racer centre on screen (logical px, 540x960); lw.size: its side on screen
+  //   lw.alive   : false once the racer has died (the bubble may linger)
+  // Placeholder look; the styled bubbles replace this body.
+  drawLastWords(lw) {
+    const { ctx } = this;
+    const str = lw.text.slice(0, lw.shown);
+    this.setFont(18, FONT_LABEL, 700);
+    const w = Math.max(40, ctx.measureText(lw.text).width + 20), h = 32;
+    const x = Math.max(12, Math.min(VIEW_W - 12 - w, lw.x - w / 2));
+    const y = Math.max(124, lw.y - lw.size - h - 14);
+    ctx.fillStyle = PALETTE.wall; ctx.strokeStyle = PALETTE.ink; ctx.lineWidth = 2;
+    ctx.fillRect(x, y, w, h); ctx.strokeRect(x, y, w, h);
+    this.text(str, x + 10, y + h / 2 + 0.5, { size: 18, color: PALETTE.ink });
   }
 
   // Minimal ending: dim the scene, keep the final state visible, centred text.

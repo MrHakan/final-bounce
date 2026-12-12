@@ -1,0 +1,46 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Last words preview</title>
+<style>body{margin:0;background:#222}canvas{width:540px;height:960px;display:block}</style></head>
+<body><canvas id="c"></canvas>
+<script type="module">
+// Speech-bubble preview: one race frame, zoomed on a racer, with its last words.
+//   tests/speech.html?seed=ABC123&t=12&id=red&cause=danger&line=0&shown=99&age=0.6&dur=1.6&zoom=3
+import { generateLevel } from '../js/generation/LevelGenerator.js';
+import { resolveRaceConfig, VIEW_DEFAULTS, VIEW_W, VIEW_H, contestantById } from '../js/config/presets.js';
+import { PERSONAS } from '../js/config/personas.js';
+import { Simulation } from '../js/core/Simulation.js';
+import { Renderer } from '../js/rendering/Renderer.js';
+import { Camera } from '../js/rendering/Camera.js';
+const q = new URLSearchParams(location.search);
+const seed = q.get('seed') || 'ABC123';
+const cfg = resolveRaceConfig(q.get('preset') || 'medium', { racers: 8, purple: 'alive' });
+const g = generateLevel(seed, cfg, { forceTestRun: true });
+await document.fonts.load('700 18px "Barlow Condensed"'); await document.fonts.load('600 14px "IBM Plex Mono"');
+const r = new Renderer(document.getElementById('c'));
+r.setLevel(g.level);
+const sim = new Simulation(g.level);
+const t = +(q.get('t') || 12);
+while (sim.time < t && !sim.ended) sim.step();
+const want = q.get('id') || 'red';
+const c = sim.contestants.find((k) => k.id === want && k.alive) || sim.contestants.find((k) => k.alive);
+const persona = PERSONAS[c.id];
+const cause = q.get('cause') || 'danger';
+const pool = persona.lines[cause];
+let text = pool[+(q.get('line') || 0) % pool.length].replace('{killer}', q.get('killer') || 'BLUE');
+if (persona.case === 'upper') text = text.toUpperCase();
+else if (persona.case === 'lower') text = text.toLowerCase();
+const zoom = +(q.get('zoom') || 3);
+const cam = new Camera(); cam.setWorld(g.level.width, g.level.height);
+cam.update(sim, 'auto', 0, true);
+cam.zoom = zoom; cam.x = c.x - VIEW_W / 2 / zoom; cam.y = c.y - VIEW_H * 0.55 / zoom;
+const s = cam.worldToScreen(c.x, c.y);
+const def = contestantById(c.id);
+const lw = {
+  id: c.id, name: def.name, color: def.color, light: def.light, dark: def.dark, persona, text,
+  shown: Math.min(text.length, +(q.get('shown') ?? 99)), age: +(q.get('age') || 0.6), dur: +(q.get('dur') || 1.6),
+  x: s.x, y: s.y, size: 12 * zoom, alive: q.get('alive') !== '0',
+};
+r.draw({ sim, alpha: 1, camera: cam, view: { ...VIEW_DEFAULTS }, particles: null, pres: { lastWords: lw, callouts: [] }, pulse: 0, clock: 0 });
+window.__info = { id: c.id, text, x: s.x, y: s.y };
+window.__done = true;
+</script></body></html>
