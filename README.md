@@ -581,8 +581,7 @@ The tests check:
 - old links replay Classic, new links preserve the pursuit setting
 - Alive waits for the stalls, warns before a surge, stays within its marked
   reach and leaves the finish clear
-- Alive and Classic still match 100 medium results, logs and scores from before
-  Hunter; Hunter is frame-rate independent and scores rarer escapes and kills higher
+- Hunter is frame-rate independent and scores rarer escapes and kills higher
 - racers cannot pass through a thin wall even at 6× speed
 - colour bricks break only for their colour and still bounce the racer; grey blocks
   accept every colour; orphaned colour bricks turn neutral

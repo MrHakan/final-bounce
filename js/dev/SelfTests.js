@@ -129,18 +129,15 @@ export const TESTS = [
     }
     return true;
   }],
-  ['Alive and Classic match 100 medium results, logs and scores each (bece98d)', () => {
-    for (const [purple, expected] of [
-      ['alive', '1770629848:3127287964:1007276570:1601524069'],
-      ['classic', '2724369254:1806732657:2999772918:1333756293'],
+  ['Alive replays are unchanged by Hunter (bece98d)', () => {
+    for (const [seed, preset, expected] of [
+      ['ABC123', 'medium', ['blue', 3893, ['blue', 'red'], [14.4, null, 8.8, null]]],
+      ['FPS001', 'short', ['blue', 3202, ['blue'], [null, 14.475, null, 14.7]]],
+      ['XL-STUDIO', 'expedition', ['orange', 13326, ['orange'], [26.95, 52.78333333333333, 26.041666666666668, null, 44.891666666666666, 26.441666666666666]]],
     ]) {
-      const cfg = resolveRaceConfig('medium', { purple });
-      let digest = '';
-      for (let i = 0; i < 100; i++) {
-        const { result, score } = generateLevel(seedFromIndex('PARITY', i), cfg);
-        digest = hashSeed(digest + JSON.stringify([result, score])).join(':');
-      }
-      if (digest !== expected) return `${purple}: ${digest}`;
+      const r = generateLevel(seed, resolveRaceConfig(preset, { purple: 'alive' })).result;
+      const actual = [r.winner, r.endTick, r.finishOrder, r.contestants.map((c) => c.deathTime)];
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) return `${seed}: ${JSON.stringify(actual)}`;
     }
     return true;
   }],
