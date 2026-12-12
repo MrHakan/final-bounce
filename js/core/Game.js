@@ -3,6 +3,8 @@
 // simulation events to the EventBus so audio/particles/UI stay decoupled.
 import { DT, VIEW_DEFAULTS, contestantById, resolveRaceConfig } from '../config/presets.js';
 import { Simulation } from './Simulation.js';
+import { personaById } from '../config/personas.js';
+import { planLastWords, tickSeconds, shotAt, babble } from './LastWords.js';
 import { generateLevel } from '../generation/LevelGenerator.js';
 import { Renderer } from '../rendering/Renderer.js';
 import { Camera } from '../rendering/Camera.js';
@@ -126,6 +128,7 @@ export class Game {
     this.seed = gen.level.seed;
     this.presetId = presetId;
     this.raceConfig = { ...gen.level.config };
+    this.moments = planLastWords(gen.result || new Simulation(this.level).runToEnd(), this.raceConfig.raceMode);
     this.renderer.setLevel(this.level);
     this.camera.setWorld(this.level.width, this.level.height, courseBounds(this.level), this.level.config.mapLength !== 'standard');
     this.mode = 'live';
@@ -144,7 +147,12 @@ export class Game {
     this.callouts = [];
     this.completeSent = false;
     this.paused = false;
+    this.moment = this.shot = null;
+    this.finishUntil = 0;
+    this.tickDt = DT;
     this.camera.shakeAmp = 0;
+    this.camera.shakePhase = 0;
+    this.camera.pip = null;
     this.camera.closeCam = this.view.closeCam;
     this.camera.update(this.sim, this.view.camera, 0, true);
     this.setState(GameState.GENERATED);
@@ -212,14 +220,24 @@ export class Game {
       if (this.slowmoLeft > 0) { scale = SLOWMO.factor; this.slowmoLeft -= dt; }
       this.acc += dt * scale;
       let steps = 0;
-      while (this.acc >= DT && steps < this.maxStepsPerFrame) {
+      while (this.acc >= this.tickDt && steps < this.maxStepsPerFrame) {
+        this.acc -= this.tickDt;
         this.sim.step();
-        this.acc -= DT;
         steps++;
+        const tick = this.sim.tick;
+        // Latch the setting at the start, never cut into or out of a shot.
+        if (this.moment && tick === this.moment.end) this.moment = this.shot = null;
+        if (!this.moment && this.view.lastWords) this.moment = this.moments.find((m) => m.start === tick);
         if (this.sim.events.length) this.dispatch(this.sim.events);
+        this.tickDt = this.moment ? tickSeconds[tick - this.moment.start] : tick < this.finishUntil ? DT / SLOWMO.factor : DT;
         if (this.sim.ended) break;
       }
       if (steps >= this.maxStepsPerFrame) this.acc = 0; // never spiral
+      if (this.moment && dt) {
+        const previous = this.shot?.age ?? -1;
+        this.shot = shotAt(this.moment, this.sim.tick, this.acc);
+        babble(this.bus, this.moment, previous, this.shot.age);
+      }
       this.updateIntensity(dt);
       if (this.sim.ended) { this.cardT = 0; this.setState(GameState.FINISHED); }
     } else if (this.state === GameState.FINISHED) {
@@ -231,7 +249,7 @@ export class Game {
     }
 
     const pdt = this.state === GameState.RUNNING && this.slowmoLeft > 0 ? dt * SLOWMO.factor : dt;
-    this.particles.update(pdt);
+    this.particles.update(this.moment ? pdt * DT / this.tickDt : pdt);
     for (const c of this.callouts) c.age += dt;
     this.callouts = this.callouts.filter((c) => c.age < c.dur);
     this.camera.closeCam = this.view.closeCam;
@@ -252,7 +270,7 @@ export class Game {
 
   // parts: [[text, colour], ...] rendered on one line, name in its colour.
   callout(parts, dur = 1.0) {
-    if (!this.view.textOverlays) return;
+    if (!this.view.textOverlays || this.moment) return;
     this.callouts.push({ parts, age: 0, dur });
     if (this.callouts.length > 2) this.callouts.shift();
   }
@@ -296,7 +314,12 @@ export class Game {
         break;
       case 'finish':
         if (e.place === 1) {
-          this.slowmoLeft = SLOWMO.seconds;
+          // In Survivors, don't let frame rounding at the finish move a later shot.
+          const next = this.view.lastWords && this.moments.find((m) => m.start > e.tick);
+          if (!this.moment && next) {
+            const end = e.tick + Math.round(SLOWMO.seconds * SLOWMO.factor / DT);
+            if (end <= next.start) this.finishUntil = end;
+          } else if (!this.moment) this.slowmoLeft = SLOWMO.seconds;
           P.burst(e.x, e.y, def.color, 8, 80, 0.5, 2.8);
         } else {
           P.burst(e.x, e.y, def.color, 4, 60, 0.4, 2.4);
@@ -307,8 +330,34 @@ export class Game {
   }
 
   // ---------- rendering ----------
-  presentation() {
+  get alpha() {
+    return this.state === GameState.RUNNING && (!this.paused || this.shot) ? Math.min(1, this.acc / this.tickDt) : 1;
+  }
+
+  // Use the same sub-tick positions as the drawn squares, even at 1/6 speed.
+  subject(id) {
+    const c = this.sim.contestants.find((r) => r.id === id);
+    const a = c.alive ? this.alpha : 1;
+    return { x: c.px + (c.x - c.px) * a, y: c.py + (c.y - c.py) * a, alive: c.alive, size: c.size };
+  }
+
+  shotCamera() {
+    if (!this.shot) return this.camera;
+    const { id, killer } = this.moment;
+    return this.camera.closeUp(this.subject(id), killer && this.subject(killer), this.moment, this.shot.focus);
+  }
+
+  presentation(camera = this.shotCamera()) {
     const pres = { intro: null, countdown: null, callouts: this.callouts, card: null };
+    if (this.shot && this.shot.age >= 0 && this.shot.age < this.shot.dur) {
+      const { id, text } = this.moment;
+      const { age, dur, shown } = this.shot;
+      const c = this.subject(id);
+      const { name, color, light, dark } = contestantById(id);
+      pres.lastWords = { id, name, color, light, dark, persona: personaById(id), text, shown, age, dur,
+        ...camera.worldToScreen(c.x, c.y), size: c.size * camera.zoom, alive: c.alive };
+      pres.callouts = [];
+    }
     if (this.state === GameState.COUNTDOWN) {
       const introLen = this.view.intro ? INTRO : 0;
       if (this.presT < introLen) pres.intro = this.presT / INTRO;
@@ -351,13 +400,14 @@ export class Game {
   // Everything the renderer needs for the current moment. The video exporter draws
   // the same description onto its own canvas (with the creator guides stripped).
   frameArgs() {
+    const camera = this.shotCamera();
     return {
       sim: this.sim,
-      alpha: this.state === GameState.RUNNING && !this.paused ? Math.min(1, this.acc / DT) : 1,
-      camera: this.camera,
+      alpha: this.alpha,
+      camera,
       view: this.view,
       particles: this.particles,
-      pres: this.presentation(),
+      pres: this.presentation(camera),
       pulse: this.pulse,
       clock: this.clock,
       updateTrails: !this.paused,

@@ -83,7 +83,7 @@ GENERATE → WATCH → (REPLAY) → RENDER → DOWNLOAD → NEW SEED
 | Seed & course | world seed, Build course, Random seed, Copy seed, Copy link, preset, racers, map size |
 | Interesting race | minimum score, maximum candidates, Generate interesting race |
 | Race settings | difficulty (Easy/Normal/Hard/Chaos), race mode (First wins / Survivors finish), map complexity, barrier density, map length, final wall HP, purple pursuit (Alive / Classic), purple speed, contestant speed, course pull, blade kills, blade on/off, reject bad races |
-| View | camera (Auto/Static/Follow pack/Follow leader), close camera, particles, trails, camera shake, text overlays, HUD, title over the start, intro card, countdown, death markers, safe-area guide, debug view, end text |
+| View | camera (Auto/Static/Follow pack/Follow leader), close camera, particles, trails, camera shake, text overlays, last words, HUD, title over the start, intro card, countdown, death markers, safe-area guide, debug view, end text |
 | Sound | master, effects and music volume, mute, test sound |
 | Export video | frame rate (60/30), quality, format (only formats this browser can encode), Render video, Cancel, Auto: find race + render, Batch, Download, Copy caption, Convert to MP4 (only when the file is WebM), Live capture |
 | Cover image | moment (current/start/middle/finish), overlay text, Capture cover (1080×1920 PNG) |
@@ -95,6 +95,31 @@ Keyboard: `Space` play/pause · `R` restart · `N` new seed · `G` interesting r
 Presets: **Short reel** (aims for 20–30 s), **Medium reel** (25–40 s), **Chaos**,
 **Close race**, **Hard pursuit**, **Long course** and **Expedition**. A fresh studio session opens a six-racer Expedition. Its XL map has 14, 17 or 20 halls depending on complexity, including a switchyard and a bumper gallery. The course overview shows the actual tower, simulated duration and drama score before recording.
 Target durations are aims, not guarantees. The race is never scripted.
+
+### Last words
+
+**View → Last words** is on by default. Turn it off to keep the normal race
+camera, speed and callouts. It never changes the result or the share link.
+
+The camera zooms to 3.8× and the race slows to ⅙ speed. A short line types
+out with a different sound for each colour. The full line stays up for at
+least 0.75 s before the hit and 0.2 s after it. The seed, colour and death
+tick pick the line. Replays and exports use the same timing at 1×.
+
+The first two deaths with room for a full shot get a bubble. Skip deaths
+less than 1 s of race time after the last selected death. In *First wins*,
+stop at the first finish. Each shot adds 1⅔ s, at most 3⅓ s per race.
+
+| Colour | Character | Sample line |
+| --- | --- | --- |
+| Red | Hothead | THIS FLOOD IS RIGGED! |
+| Blue | Cool one | free bath. |
+| Yellow | Panicker | IT CAN TURN?! |
+| Green | Zen surfer | next life, surfboard. |
+| Orange | Streamer | mods, ban the flood. |
+| Pink | Drama queen | Et tu, BLUE?! |
+| Teal | Nerd | Buffer overflow. |
+| Ivory | Old gentleman | I say, how damp. |
 
 ## Seeds and determinism
 

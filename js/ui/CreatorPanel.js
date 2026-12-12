@@ -120,6 +120,7 @@ export class CreatorPanel {
       $(id).disabled = off;
     }
     $('seedInput').disabled = this.busy;
+    $('viewLastWords').disabled = this.busy || rec;
     for (const [id] of Object.values(CFG_FIELDS)) $(id).disabled = this.busy;
     $('btnStopRec').disabled = !this.stopWaiter;
     $('btnCancelRender').disabled = !this.exporting;

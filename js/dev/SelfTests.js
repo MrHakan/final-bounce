@@ -5,9 +5,14 @@ import { validateStructure } from '../generation/LevelValidator.js';
 import { evaluateRace } from '../generation/EntertainmentEvaluator.js';
 import { buildCourseField } from '../generation/CourseField.js';
 import { Simulation } from '../core/Simulation.js';
+import { Game } from '../core/Game.js';
+import { formatLine, planLastWords, tickSeconds } from '../core/LastWords.js';
+import { EventBus } from '../core/EventBus.js';
+import { bindSoundEvents } from '../audio/SoundMap.js';
 import { RNG, randomSeedString, seedFromIndex } from '../core/RNG.js';
 import { buildQuery, parseQuery } from '../core/Share.js';
-import { LAYOUT, DT, resolveRaceConfig } from '../config/presets.js';
+import { LAYOUT, DT, CONTESTANTS, resolveRaceConfig } from '../config/presets.js';
+import { PERSONAS } from '../config/personas.js';
 import { makeWall } from '../entities/Wall.js';
 import { makeBarrier } from '../entities/Barrier.js';
 import { recordingSupport } from '../recording/Recorder.js';
@@ -173,6 +178,137 @@ export const TESTS = [
     const la = new Simulation(lvl).runToEnd(90).log, lb = new Simulation(lvl).runToEnd(90).log;
     const s = (log) => log.map((e) => `${e.tick}:${e.type}:${e.actor || ''}:${e.target || ''}`).join('|');
     return (la.length > 0 && s(la) === s(lb)) || 'timelines differ';
+  }],
+  ['Last words: short, distinct lines with valid placeholders', () => {
+    for (const { id } of CONTESTANTS) {
+      for (const pool of ['danger', 'blade']) {
+        const lines = PERSONAS[id].lines[pool];
+        if (new Set(lines).size < 8 || lines.length > 10) return `${id}: ${pool} pool size`;
+        for (const line of lines) {
+          const text = pool === 'blade' ? line.replace('{killer}', 'ORANGE') : line;
+          if (!text.trim() || text.length > 28 || /[{}]/.test(text)) return `${id}: ${line}`;
+        }
+      }
+    }
+    return true;
+  }],
+  ['Last words: case follows substitution, distinct seeded lines, smooth tick clock', () => {
+    const seen = new Set();
+    for (const { id } of CONTESTANTS) {
+      const p = PERSONAS[id];
+      for (const line of [...p.lines.danger, ...p.lines.blade]) {
+        const text = formatLine(p, line, 'yellow');
+        const raw = line.replace('{killer}', 'YELLOW');
+        const expected = p.case === 'upper' ? raw.toUpperCase() : p.case === 'lower' ? raw.toLowerCase() : raw;
+        if (text !== expected || seen.has(text)) return `case or duplicate: ${text}`;
+        seen.add(text);
+      }
+    }
+    const log = [{ type: 'kill', actor: 'yellow', target: 'blue', tick: 360 }];
+    const pick = (seed) => planLastWords({ seed, endTick: 600, log }, 'first')[0].text;
+    const seeds = Array.from({ length: 16 }, (_, i) => `LINES${i}`);
+    if (new Set(seeds.map(pick)).size < 2 || seeds.some((s) => pick(s) !== pick(s))) return 'unseeded lines';
+    let speed = 1;
+    for (const seconds of [...tickSeconds, DT]) {
+      if (Math.abs(DT / seconds - speed) > 0.1) return 'speed jump';
+      speed = DT / seconds;
+    }
+    return true;
+  }],
+  ['Last words: skip clusters, cap at two, stop at first win only in First wins', () => {
+    const game = new Game({ getContext: () => null }, new EventBus());
+    const gen = generateLevel('LW11', resolveRaceConfig('short'));
+    game.loadGenerated(gen);
+    const ids = () => game.moments.map((m) => m.id).join(',');
+    if (ids() !== 'yellow,red') return 'second death four ticks later got a bubble';
+    const death = (actor, tick) => ({ type: 'dangerDeath', actor, tick });
+    const log = [death('red', 300), { type: 'finish', tick: 500, place: 1 }, death('green', 540), death('blue', 545)];
+    const result = { ...gen.result, log, endTick: 572 };
+    game.loadGenerated({ ...gen, result });
+    if (ids() !== 'red') return 'wind-down got a bubble';
+    const level = { ...gen.level, config: { ...gen.level.config, raceMode: 'survivors' } };
+    game.loadGenerated({ level, result: { ...result, endTick: 800, log: [...log, death('yellow', 750)] } });
+    return ids() === 'red,green' || 'survivors or cap wrong';
+  }],
+  ['Last words: same race, readable bubbles and babble at 30, 59.94 and 144 fps', () => {
+    const game = new Game({ getContext: () => null }, new EventBus());
+    const gen = game.generate('LW7', resolveRaceConfig('short'));
+    if (!game.view.lastWords) return 'disabled by default';
+    const voices = [];
+    bindSoundEvents(game.bus, (name, params) => {
+      if (name === 'babble') voices.push(params);
+    });
+    let reference, normal;
+    for (const fps of [60, 30, 59.94, 144, 60]) {
+      game.view.lastWords = normal !== undefined;
+      game.restart();
+      voices.length = 0;
+      const seen = new Map();
+      for (let f = 0; !game.sim.ended && f < fps * 40; f++) {
+        game.update(1 / fps);
+        const { pres, camera } = game.frameArgs();
+        const lw = pres.lastWords;
+        if (!lw) continue;
+        if (!seen.has(lw.id)) {
+          if (!lw.alive || lw.shown >= lw.text.length) return 'no type-in before death';
+          seen.set(lw.id, { open: game.goT - lw.age });
+        }
+        const s = seen.get(lw.id);
+        if (pres.callouts.length || camera.zoom <= 2.4 || lw.x < 60 || lw.x > 480) return 'clutter or missed zoom';
+        if (lw.shown === lw.text.length) s.full ??= f;
+        if (!lw.alive) {
+          s.dead ??= f;
+          s.tick ??= game.sim.tick;
+        }
+      }
+      if (JSON.stringify(game.sim.result()) !== JSON.stringify(gen.result)) return `race changed at ${fps}`;
+      if (!game.view.lastWords) {
+        if (seen.size || voices.length) return 'off still plays';
+        normal = game.goT;
+        continue;
+      }
+      const extra = game.goT - normal;
+      if (extra < 3 || extra > 10 / 3 + 2 / fps) return `extra time ${extra}`;
+      if ([...seen.keys()].join(',') !== 'green,yellow' || voices.length < 4) return 'missing speech';
+      for (const [id, s] of seen) {
+        const victim = gen.result.contestants.find((c) => c.id === id);
+        if (s.tick !== Math.round(victim.deathTime / DT) || !(s.dead - s.full >= fps * 0.6)) return `late line: ${id}`;
+      }
+      const opens = [...seen.values()].map((s) => s.open.toFixed(6));
+      const key = JSON.stringify([opens, game.moments, voices]);
+      reference ??= key;
+      if (key !== reference) return `schedule changed at ${fps}`;
+    }
+    return true;
+  }],
+  ['Last words: pause and playback speeds preserve a post-finish Survivors shot', () => {
+    const game = new Game({ getContext: () => null }, new EventBus());
+    const { result } = game.generate('LW54', resolveRaceConfig('short', { raceMode: 'survivors' }));
+    let opening, count;
+    for (const speed of [0.25, 0.5, 1, 2, 4, 8]) {
+      game.view.speed = speed;
+      game.restart();
+      let paused = false, blips = 0;
+      const off = game.bus.on('speech:blip', () => blips++);
+      for (let f = 0; !game.sim.ended && f < 6000; f++) {
+        game.update(1 / 30);
+        const line = game.presentation().lastWords;
+        if (paused || !line || !line.shown) continue;
+        if (!game.sim.winner) return 'expected a later death';
+        opening ??= game.goT - line.age;
+        if (Math.abs(game.goT - line.age - opening) > 1e-6) return `opening moved at ${speed}x`;
+        const before = blips;
+        game.pause();
+        game.update(1);
+        if (before !== blips || game.presentation().lastWords.age !== line.age) return 'speech advanced on pause';
+        game.play();
+        paused = true;
+      }
+      off();
+      count ??= blips;
+      if (!paused || !blips || count !== blips || JSON.stringify(game.sim.result()) !== JSON.stringify(result)) return `changed at ${speed}x`;
+    }
+    return true;
   }],
   ['Alive purple is deterministic at 30, 59.94 and 144 fps', () => {
     const lvl = generateLevel('FPS001', resolveRaceConfig('short', { purple: 'alive' })).level;
