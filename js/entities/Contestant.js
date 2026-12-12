@@ -30,6 +30,7 @@ export class Contestant {
     this.courseDist = 0;      // geodesic distance from start at current position
     this.dangerGap = Infinity;
     this.lastNearMiss = -99;
+    this.closeSurge = null; // start tick of the lunge that came within one body
     this.stuckRing = new Float32Array(16); // 8 samples of (x, y)
     this.stuckCount = 0;
     this.stuckHead = 0;

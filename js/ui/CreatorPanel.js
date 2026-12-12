@@ -20,6 +20,7 @@ const CFG_FIELDS = {
   barrierDensity: ['cfgBarrierDensity', 'select'],
   mapLength: ['cfgMapLength', 'select'],
   finalHp: ['cfgFinalHp', 'number'],
+  purple: ['cfgPurple', 'select'],
   dangerSpeed: ['cfgDangerSpeed', 'range'],
   contestantSpeed: ['cfgContestantSpeed', 'range'],
   coursePull: ['cfgCoursePull', 'range'],

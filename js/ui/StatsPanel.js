@@ -10,6 +10,7 @@ const LOGGED = {
   'barrier:orphan': (e) => `${name(e.actor)}'s barriers turned grey`,
   'contestant:finish': (e) => `${name(e.actor)} finished #${e.place}`,
   'danger:nearMiss': (e) => `${name(e.actor)} near miss`,
+  'danger:surgeEscape': (e) => `${name(e.actor)} escaped the surge`,
   'race:leadChange': (e) => `${name(e.actor)} takes the lead`,
 };
 

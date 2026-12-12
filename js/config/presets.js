@@ -75,6 +75,7 @@ export const DIFFICULTIES = {
 
 export const RACE_DEFAULTS = {
   difficulty: 'normal',
+  purple: 'alive',        // 'alive' | 'classic'
   dangerSpeed: 1.0,        // multiplier on the purple schedule
   contestantSpeed: 1.0,    // multiplier on base speed
   complexity: 'medium',
@@ -167,7 +168,7 @@ export const VIEW_DEFAULTS = {
 
 // Short URL keys for shareable race links.
 export const URL_KEYS = {
-  racers: 'n', difficulty: 'd', dangerSpeed: 'ds', contestantSpeed: 'cs', complexity: 'cx',
+  racers: 'n', difficulty: 'd', purple: 'p', dangerSpeed: 'ds', contestantSpeed: 'cs', complexity: 'cx',
   barrierDensity: 'bd', mapLength: 'ml', weaponEnabled: 'w', weaponKills: 'wk',
   raceMode: 'rm', coursePull: 'cp', finalHp: 'hp', validateRace: 'v',
   minDuration: 'dmin', maxDuration: 'dmax',

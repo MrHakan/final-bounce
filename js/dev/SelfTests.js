@@ -110,6 +110,31 @@ export const TESTS = [
     }
     return true;
   }],
+  ['purple defaults to Alive but old seeded links stay Classic', () => {
+    const mode = (query) => {
+      const { preset, overrides } = parseQuery(query);
+      return resolveRaceConfig(preset, overrides).purple;
+    };
+    if (mode('') !== 'alive' || mode('?preset=short') !== 'alive') return 'fresh race not Alive';
+    if (mode('?seed=ABC123&preset=medium') !== 'classic' || mode('?seed=ABC123') !== 'classic') return 'legacy replay changed';
+    for (const purple of ['classic', 'alive']) {
+      const link = buildQuery('ABC123', 'medium', resolveRaceConfig('medium', { purple }));
+      if (mode(link) !== purple || link.includes('&p=1') !== (purple === 'alive')) return link;
+    }
+    return true;
+  }],
+  ['classic purple reproduces pre-surge replays (7aaa870)', () => {
+    for (const [seed, preset, expected] of [
+      ['ABC123', 'medium', ['blue', 4205, ['blue'], [14.4, null, 8.8, 30.9]]],
+      ['FPS001', 'short', ['red', 3116, ['red', 'blue'], [null, null, null, 19.8]]],
+      ['XL-STUDIO', 'expedition', ['green', 16461, ['green', 'pink'], [27.691666666666666, null, null, null, null, 43.016666666666666]]],
+    ]) {
+      const r = generateLevel(seed, resolveRaceConfig(preset, { purple: 'classic' })).result;
+      const actual = [r.winner, r.endTick, r.finishOrder, r.contestants.map((c) => c.deathTime)];
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) return `${seed}: ${JSON.stringify(actual)}`;
+    }
+    return true;
+  }],
   ['custom race settings round-trip against their original preset', () => {
     const cfg = resolveRaceConfig('long', { difficulty: 'hard', contestantSpeed: 1.07, weaponEnabled: false });
     const link = buildQuery('SHARE-1', 'long', cfg);
@@ -149,15 +174,77 @@ export const TESTS = [
     const s = (log) => log.map((e) => `${e.tick}:${e.type}:${e.actor || ''}:${e.target || ''}`).join('|');
     return (la.length > 0 && s(la) === s(lb)) || 'timelines differ';
   }],
-  ['physics independent of frame rate', () => {
-    const lvl = generateLevel('FPS001', resolveRaceConfig('short')).level;
+  ['Alive purple is deterministic at 30, 59.94 and 144 fps', () => {
+    const lvl = generateLevel('FPS001', resolveRaceConfig('short', { purple: 'alive' })).level;
     const run = (frameDt) => {
       const sim = new Simulation(lvl); let acc = 0; let guard = 0;
       while (!sim.ended && guard++ < 1e6) { acc += frameDt; while (acc >= DT && !sim.ended) { sim.step(); acc -= DT; } }
       return sim.result();
     };
     const a = run(1 / 30), b = run(1 / 144), c = run(1 / 59.94);
-    return (a.endTick === b.endTick && b.endTick === c.endTick && a.winner === b.winner && b.winner === c.winner) || 'results depend on frame dt';
+    if (!a.log.some((e) => e.type === 'surge')) return 'race did not exercise a surge';
+    return (JSON.stringify(a) === JSON.stringify(b) && JSON.stringify(a) === JSON.stringify(c)) || 'results depend on frame dt';
+  }],
+  ['only a close surge escape survived for 1.5s adds tension', () => {
+    const cfg = resolveRaceConfig('medium');
+    const { level, result } = generateLevel('ABC123', cfg);
+    const actor = result.winner;
+    const escape = { type: 'surgeEscape', time: 5, actor };
+    const score = (log, deathTime) => evaluateRace({ ...result, log,
+      contestants: result.contestants.map((c) => c.id === actor ? { ...c, deathTime } : c),
+    }, level, cfg).parts.tension;
+    return (score([escape], null) > 0 && score([escape], 6) === 0 &&
+      score([{ ...escape, type: 'surge' }], null) === 0) || 'incorrect escape credit';
+  }],
+  ['Alive purple holds below a locked eight-racer puzzle even at top speed', () => {
+    const cfg = resolveRaceConfig('chaos', { racers: 8, dangerSpeed: 1.6, contestantSpeed: 0.8, validateRace: false });
+    const sim = runFor(new Simulation(generateLevel('80W40F', cfg).level), 10);
+    return (sim.stallCols.some((col) => col.every((b) => b.alive)) && sim.danger.dist === 20 &&
+      sim.aliveCount === 8 && !sim.log.some((e) => e.type === 'surgeTell')) || 'unsafe start';
+  }],
+  ['Alive purple backs off at the finish instead of pinning survivors in a side pocket', () => {
+    const cfg = resolveRaceConfig('medium', { validateRace: false });
+    const sim = new Simulation(generateLevel('8G8M6A', cfg).level);
+    sim.runToEnd();
+    return (sim.winner && sim.danger.dist <= sim.danger.limit - 36) || 'front did not release the racers';
+  }],
+  ['Alive purple warns before a lethal surge', () => {
+    const sim = new Simulation(generateLevel('71X7P9', resolveRaceConfig('medium')).level);
+    let warned = 0;
+    while (!sim.ended) {
+      sim.step();
+      if (sim.danger.phase === 'tell') warned++;
+      if (sim.danger.phase === 'chase') warned = 0;
+      if (sim.danger.phase === 'surge' && sim.events.some((e) => e.type === 'dangerDeath')) {
+        return (warned >= 60 && sim.activeCount > 0) || `only ${warned} ticks of warning or no survivors`;
+      }
+    }
+    return 'fixture did not exercise a lethal surge';
+  }],
+  ['Alive purple gives a full tell before a bounded surge and keeps the finish clear', () => {
+    const sim = new Simulation(generateLevel('ABC123', resolveRaceConfig('medium')).level);
+    const d = sim.danger, f = sim.field, end = sim.level.finish;
+    let tell = null, launches = 0;
+    while (!sim.ended) {
+      sim.step();
+      const death = sim.events.some((e) => e.type === 'dangerDeath');
+      if (death && sim.stallCols.some((col) => col.every((b) => b.alive))) return 'crush before stall puzzle opened';
+      if (sim.events.some((e) => e.type === 'surgeTell')) {
+        if (sim.contestants.some((c) => c.active && sim.inStall(c))) return 'attacked the starting lanes';
+        tell = { tick: sim.tick, from: d.dist, to: d.reach };
+      }
+      if (d.phase === 'tell' && (!tell || death || d.dist !== tell.from)) return 'front attacked during warning';
+      if (d.phase === 'surge') {
+        if (!tell || sim.tick - tell.tick < 60) return 'missing or short warning';
+        if (!(d.dist > tell.from && d.dist <= tell.to && tell.to <= tell.from + 36)) return 'missed the marked range';
+        if (sim.events.some((e) => e.type === 'surge')) launches++;
+      }
+      if (d.phase === 'recover') tell = null;
+    }
+    for (let y = end.y; y <= end.y + end.h; y++) for (let x = end.x; x <= end.x + end.w; x++) {
+      if (d.limit >= f.danger[f.idxAt(x, y)]) return 'finish can flood';
+    }
+    return launches > 0 || 'no surge';
   }],
   ['different seeds -> meaningful map variation', () => {
     const cfg = resolveRaceConfig('medium');
