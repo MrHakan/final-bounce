@@ -115,6 +115,7 @@ function dangerParams(cfg, lenScale) {
   const d = { ...(DIFFICULTIES[cfg.difficulty] || DIFFICULTIES.normal) };
   const k = TOWER[cfg.mapLength].purple;
   if (k) { d.accel *= k.accel; d.v0 *= k.rate; d.maxRate *= k.rate; }
+  d.mode = cfg.purple;
   d.scale = lenScale * cfg.dangerSpeed;
   return d;
 }

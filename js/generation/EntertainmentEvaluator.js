@@ -13,7 +13,7 @@
 //
 // Penalties: instant wipes, no winner, stalled racers, dead air, one racer
 // leading wire to wire.
-const HIGHLIGHTS = new Set(['weaponPickup', 'kill', 'dangerDeath', 'nearMiss', 'barrierBreak', 'finalBreak', 'finish', 'leadChange']);
+const HIGHLIGHTS = new Set(['weaponPickup', 'kill', 'dangerDeath', 'nearMiss', 'surgeEscape', 'barrierBreak', 'finalBreak', 'finish', 'leadChange']);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 export function evaluateRace(result, level, cfg) {
@@ -31,7 +31,9 @@ export function evaluateRace(result, level, cfg) {
   const misses = ofType('nearMiss');
   const escapes = misses.filter((e) => survived(result, e.actor, e.time + 1.5));
   const closest = escapes.length ? Math.min(...escapes.map((e) => e.gap)) : Infinity;
-  parts.tension = Math.min(14, escapes.length * 1.5) + (closest <= 6 ? 6 : closest <= 12 ? 3 : 0);
+  const clears = ofType('surgeEscape').filter((e) => survived(result, e.actor, e.time + 1.5));
+  const proximity = closest <= 6 ? 6 : closest <= 12 ? 3 : 0;
+  parts.tension = Math.min(20, Math.min(14, escapes.length * 1.5) + proximity + Math.min(4, clears.length * 2));
 
   // conflict
   const pickup = log.find((e) => e.type === 'weaponPickup');

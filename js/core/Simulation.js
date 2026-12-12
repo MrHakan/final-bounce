@@ -18,8 +18,8 @@ const CRUSH = 0.25;
 // How strongly a racer in a stall ricochets toward an open hole ahead of it.
 const STALL_BIAS = 0.7;
 
-const MAJOR = new Set(['weaponPickup', 'kill', 'dangerDeath', 'nearMiss', 'barrierBreak', 'finalBreak',
-  'finish', 'leadChange', 'weaponBreak', 'weaponLost', 'antiStuck', 'orphan', 'raceEnd']);
+const MAJOR = new Set(['weaponPickup', 'kill', 'dangerDeath', 'nearMiss', 'surgeTell', 'surge', 'surgeEscape',
+  'barrierBreak', 'finalBreak', 'finish', 'leadChange', 'weaponBreak', 'weaponLost', 'antiStuck', 'orphan', 'raceEnd']);
 
 export class Simulation {
   constructor(level) {
@@ -58,6 +58,7 @@ export class Simulation {
     this.stallRect = level.stallRect || null;
     // Stall columns: the brick column ahead of each lane, for hole-seeking bounces.
     this.stallGeo = level.stallGeo || null;
+    this.danger.locked = this.danger.alive && !!this.stallGeo;
     this.stallCols = this.stallGeo
       ? this.stallGeo.bricks.map((b) => this.barriers.filter((bar) => bar.role === 'stall' && Math.abs(bar.x - b.x) < 0.5))
       : null;
@@ -80,9 +81,19 @@ export class Simulation {
     const cs = this.contestants, n = cs.length;
 
     // Purple front advances first (uses the rearmost survivor for catch-up).
-    let rear = Infinity;
-    for (const c of cs) if (c.active && c.courseDist < rear) rear = c.courseDist;
-    this.danger.update(this.time, rear, DT);
+    const dz = this.danger, phase = dz.phase;
+    let rear = null, count = 0;
+    for (const c of cs) if (c.active) {
+      if (!rear || c.courseDist < rear.courseDist) rear = c;
+      count++;
+    }
+    if (dz.locked && dz.active) dz.locked = this.stallCols.some((col) => col.every((b) => b.alive));
+    const canHunt = dz.alive && !dz.locked && !this.winner && count > 1 &&
+      dz.dist > (this.stallRect?.h || 0) && !cs.some((c) => c.active && this.inStall(c));
+    dz.update(this.tick, rear, canHunt);
+    if (phase !== dz.phase && (dz.phase === 'tell' || dz.phase === 'surge')) {
+      this.emit(dz.phase === 'tell' ? 'surgeTell' : 'surge', { actor: dz.target.id, reach: dz.reach });
+    }
 
     // Move in a rotating order so no colour is structurally processed first.
     for (let k = 0; k < n; k++) {
@@ -363,7 +374,16 @@ export class Simulation {
         gap = f.dangerAt(c.x, c.y) - dz.dist;
         c.dangerGap = gap;
       }
-      if (gap < c.r * CRUSH) { this.kill(c, 'danger', null); return; }
+      // A warning can bounce, not crush. A lunge cannot wipe the whole pack.
+      if (gap < c.r * CRUSH && !dz.locked && dz.phase !== 'tell' &&
+          !(dz.phase === 'surge' && this.activeCount === 1)) {
+        this.kill(c, 'danger', null); return;
+      }
+    }
+    if (dz.phase === 'surge' && gap <= c.size) c.closeSurge = dz.start;
+    if (dz.phase === 'recover' && c.closeSurge === dz.start && gap >= 2 * c.size) {
+      c.closeSurge = null;
+      this.emit('surgeEscape', { actor: c.id, gap });
     }
     if (gap < c.size * 1.5 && this.time - c.lastNearMiss > 2.5) {
       c.lastNearMiss = this.time;

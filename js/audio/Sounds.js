@@ -120,6 +120,19 @@ export const SOUNDS = {
       return 0.3;
     },
   },
+  inhale: {
+    throttle: 1, priority: true,
+    play(e, t) {
+      return tone(e, t, { type: 'triangle', freq: 90, to: 220, attack: 0.42, decay: 0.22, gain: 0.08 });
+    },
+  },
+  surge: {
+    throttle: 1,
+    play(e, t) {
+      noise(e, t, { freq: 1100, to: 240, attack: 0.03, decay: 0.24, gain: 0.16 });
+      return tone(e, t, { freq: 160, to: 55, decay: 0.28, gain: 0.14 });
+    },
+  },
   purpleDeath: {
     throttle: 0.1, priority: true,
     play(e, t) {

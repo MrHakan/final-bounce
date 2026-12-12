@@ -1,5 +1,5 @@
 // Shareable race links: ?seed=ABC123&preset=chaos[&d=hard&w=0...]
-// Only settings that differ from the preset are written, so links stay short.
+// Seeded links predate Alive. Write p=1 for it, omit Classic as before.
 import { DIFFICULTIES, PRESETS, RACE_DEFAULTS, TOWER, URL_KEYS, resolveRaceConfig } from '../config/presets.js';
 import { normalizeSeed } from './RNG.js';
 
@@ -33,7 +33,9 @@ export function buildQuery(seed, presetId, cfg) {
   q.set('preset', presetId);
   const base = resolveRaceConfig(presetId);
   for (const [key, short] of Object.entries(URL_KEYS)) {
-    if (cfg[key] !== undefined && cfg[key] !== base[key]) q.set(short, encodeValue(cfg[key]));
+    if (key === 'purple') {
+      if (cfg.purple === 'alive') q.set(short, '1');
+    } else if (cfg[key] !== undefined && cfg[key] !== base[key]) q.set(short, encodeValue(cfg[key]));
   }
   return q.toString();
 }
@@ -43,9 +45,13 @@ export function parseQuery(search) {
   const seed = normalizeSeed(q.get('seed') || '');
   const presetRaw = q.get('preset');
   const preset = Object.hasOwn(PRESETS, presetRaw) ? presetRaw : null;
-  const overrides = {};
+  const overrides = seed ? { purple: 'classic' } : {};
   for (const [short, key] of Object.entries(REVERSE)) {
     if (!q.has(short)) continue;
+    if (key === 'purple') {
+      if (q.get(short) === '1') overrides.purple = 'alive';
+      continue;
+    }
     const value = decodeValue(key, q.get(short));
     if (value !== undefined) overrides[key] = value;
   }

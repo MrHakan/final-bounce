@@ -15,6 +15,8 @@ export function bindSoundEvents(bus, play) {
     bus.on('weapon:pickup', () => play('pickup', {}, 'pickup')),
     bus.on('weapon:break', () => play('shatter', {}, 'shatter')),
     bus.on('contestant:killed', (e) => play(e.cause === 'kill' ? 'kill' : 'purpleDeath', {}, e.cause === 'kill' ? 'kill' : 'purpleDeath')),
+    bus.on('danger:surgeTell', () => play('inhale', {}, 'inhale')),
+    bus.on('danger:surge', () => play('surge', {}, 'surge')),
     bus.on('danger:nearMiss', () => play('nearMiss', {}, 'nearMiss')),
     bus.on('contestant:finish', (e) => play(e.place === 1 ? 'finish' : 'place', {}, e.place === 1 ? 'finish' : 'place')),
     bus.on('race:countdown', (e) => play(e.step === 3 ? 'go' : 'count', {}, e.step === 3 ? 'go' : 'count')),

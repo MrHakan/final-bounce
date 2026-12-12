@@ -235,25 +235,40 @@ export class Renderer {
     ctx.globalAlpha = 1;
   }
 
-  // Stepped purple: whole 4px tiles, solid body + a lighter one-band edge.
+  // Stepped purple: the dotted contour is the committed endpoint, not a hitbox.
   drawDanger(sim, vis) {
-    const d = sim.danger.dist;
-    if (d <= 0) return;
+    const dz = sim.danger, d = dz.dist;
     const { ctx } = this;
+    const stalls = sim.stallRect;
+    if (dz.alive && stalls && vis.y1 > stalls.y + stalls.h) {
+      // Let the viewer meet the pursuer before the start delay expires.
+      const x = Math.round((stalls.x + stalls.w / 2) / TILE) * TILE;
+      const y = Math.ceil((stalls.y + stalls.h + 8) / TILE) * TILE;
+      ctx.fillStyle = PALETTE.purple;
+      ctx.fillRect(x - stalls.w / 2, y, stalls.w, 24);
+      ctx.fillRect(x - stalls.w / 2 + 8, y + 24, stalls.w - 16, 4);
+      ctx.fillRect(x - 24, y + 28, 48, 4);
+      if (d < 32) this.drawEyes(x, y + 12, dz);
+    }
+    if (d <= 0) return;
     const f = this.level.field;
     const cols = f.cols;
     const viewTop = Math.max(0, Math.floor(vis.y0 / TILE) - 1);
     const viewBot = Math.min(f.rows, Math.ceil(vis.y1 / TILE) + 1);
     const colL = Math.max(0, Math.floor(vis.x0 / TILE) - 1);
     const colR = Math.min(cols, Math.ceil(vis.x1 / TILE) + 1);
-    const band = 6;
-    const drawRuns = (lo, hi) => {
+    const tell = dz.phase === 'tell', surge = dz.phase === 'surge';
+    const band = tell ? 8 + Math.floor(dz.charge * 4) * TILE : surge ? 12 : 6;
+    const drawRuns = (lo, hi, dotted = false) => {
       for (let ty = viewTop; ty < viewBot; ty++) {
         let run = -1;
         const row = ty * cols;
         for (let tx = colL; tx <= colR; tx++) {
           let on = false;
-          if (tx < colR) { const i = row + tx; const v = f.danger[i]; on = f.floor[i] === 1 && v < hi && v >= lo; }
+          if (tx < colR) {
+            const i = row + tx, v = f.danger[i];
+            on = f.floor[i] === 1 && v < hi && v >= lo && (!dotted || ((tx >> 1) + (ty >> 1)) % 2 === 0);
+          }
           if (on && run < 0) run = tx;
           else if (!on && run >= 0) { ctx.fillRect(run * TILE, ty * TILE, (tx - run) * TILE, TILE + 0.3); run = -1; }
         }
@@ -263,6 +278,46 @@ export class Renderer {
     drawRuns(-Infinity, d - band);
     ctx.fillStyle = PALETTE.purpleEdge;
     drawRuns(d - band, d);
+    if (tell || surge) drawRuns(Math.max(d, dz.reach - TILE), dz.reach, true);
+    if (surge) {
+      ctx.fillStyle = PALETTE.wall;
+      drawRuns(d - TILE, d, true);
+    }
+    if (!dz.target || d < 32) return;
+
+    // Find room for both eyes in the visible front, clear of walls and bricks.
+    const { target } = dz;
+    let best = Infinity, ex, ey;
+    for (let ty = viewTop; ty < viewBot; ty++) for (let tx = colL; tx < colR; tx++) {
+      const i = ty * cols + tx, depth = d - f.danger[i];
+      if (depth < 20 || depth > 56 || !f.free[i]) continue;
+      const x = tx * TILE + 2, y = ty * TILE;
+      const cost = (x - target.x) ** 2 + (y - target.y) ** 2 + 8 * (depth - 36) ** 2;
+      if (cost >= best || !f.free[i - cols * 2 - 3] || !f.free[i - cols * 2 + 3] ||
+          !f.free[i + cols - 3] || !f.free[i + cols + 3]) continue;
+      // A bend can put a corner of the face ahead of the solid front.
+      if (f.danger[i - cols * 2 - 4] >= d - 4 || f.danger[i - cols * 2 + 4] >= d - 4 ||
+          f.danger[i + cols - 4] >= d - 4 || f.danger[i + cols + 4] >= d - 4) continue;
+      if (sim.barriers.some((b) => b.alive && x + 20 > b.x && x - 20 < b.x + b.w && y + 12 > b.y && y - 12 < b.y + b.h)) continue;
+      best = cost; ex = x; ey = y;
+    }
+    if (best < Infinity) this.drawEyes(ex, ey, dz);
+  }
+
+  drawEyes(x, y, dz) {
+    const { ctx } = this;
+    const dx = (dz.target?.x ?? x) - x, dy = (dz.target?.y ?? y) - y;
+    const aim = Math.abs(dx) > Math.abs(dy) * 0.4 ? Math.sign(dx) : 0;
+    const narrow = dz.phase === 'tell' || dz.phase === 'recover';
+    for (const side of [-1, 1]) {
+      const cx = x + side * 10;
+      ctx.fillStyle = PALETTE.wall;
+      ctx.fillRect(cx - 8, y - 4, 16, narrow ? 8 : 12);
+      if (dz.phase !== 'recover') ctx.fillRect(cx - 4 + side * 4, y - 8, 8, 4);
+      ctx.fillStyle = PALETTE.ink;
+      const pupilX = aim > 0 || (!aim && side < 0) ? cx : cx - 4;
+      ctx.fillRect(pupilX, dy < 0 ? y - 4 : y, 4, narrow ? 4 : 8);
+    }
   }
 
   // Tiny functional response when a bumper is hit (a few frames).
@@ -537,6 +592,22 @@ export class Renderer {
   drawHud(frame) {
     const { sim, view, pres } = frame;
     if (sim && view.hud) this.drawHudStrip(sim);
+    // The leader camera can leave the whole front off screen, even in a tell.
+    const dz = sim?.danger;
+    if (dz && !sim.ended && (dz.phase === 'tell' || dz.phase === 'surge')) {
+      const { ctx } = this;
+      const charge = dz.phase === 'surge' ? 1 : dz.charge;
+      const x = VIEW_W / 2;
+      ctx.fillStyle = PALETTE.purple;
+      ctx.fillRect(x - 48, 39, 96, 24);
+      ctx.fillStyle = PALETTE.purpleEdge;
+      ctx.fillRect(x - 48, 39, 96 * charge, 24);
+      this.text('SURGE', x, 51, { size: 16, align: 'center', spacing: 1 });
+      for (let i = 0; i < 3; i++) {
+        ctx.fillStyle = charge >= i / 3 ? PALETTE.wall : PALETTE.purpleEdge;
+        for (const side of [-1, 1]) ctx.fillRect(x + side * (40 - i * 6) - 2, 47, 4, 8);
+      }
+    }
     if (pres) this.drawPresentation(frame);
     if (view.safeArea) this.drawSafeArea();
     if (view.debug && frame.debug) this.drawDebugHud(frame.debug);

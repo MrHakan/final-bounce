@@ -229,6 +229,15 @@ export function buildCourseField(level, radius) {
     danger[i] = distS[i] + v * 5;
   }
 
+  // The longest stall-to-finish path can overshoot the checkerboard. Bound
+  // the front by the first noisy tile it could paint there, including edges.
+  let finishDanger = Infinity;
+  for (let y = Math.floor(f.y / TILE); y <= Math.floor((f.y + f.h) / TILE); y++) {
+    for (let x = Math.floor(f.x / TILE); x <= Math.floor((f.x + f.w) / TILE); x++) {
+      finishDanger = Math.min(finishDanger, danger[y * cols + x]);
+    }
+  }
+
   // Course current: negative gradient of distF, lightly blurred.
   const gxA = new Float32Array(n), gyA = new Float32Array(n);
   for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
@@ -293,7 +302,7 @@ export function buildCourseField(level, radius) {
 
   return {
     ok: true, tile: TILE, cols, rows, floor, free, distS, distF, danger, flowX, flowY, pushX, pushY,
-    totalLength, freeCount, unreachable, startIdx, idxAt,
+    totalLength, finishDanger, freeCount, unreachable, startIdx, idxAt,
     distAt(x, y) { return distS[idxAt(x, y)]; },
     // Purple threshold at an exact position: bilinear between tile centres, so the
     // gap between a racer and the front changes smoothly as the racer moves (the
