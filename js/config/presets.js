@@ -155,6 +155,7 @@ export const VIEW_DEFAULTS = {
   trails: true,
   shake: true,
   textOverlays: true,
+  talk: 'full',            // full | last | off
   hud: true,
   hook: true,              // non-blocking title over the first seconds of the race
   intro: false,            // blocking 'WHO WILL SURVIVE?' card with the starting roster
