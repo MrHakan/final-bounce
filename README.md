@@ -393,6 +393,13 @@ an app. Everything on the canvas has a gameplay job:
   so pause, slow motion and export look the same. They narrow as the edge
   thickens. A rising note and the `SURGE` meter warn of the lunge
   even when the front is off screen. No glow, gradients or fog.
+  In Hunter, each attack has its own shape, built once per attack and drawn
+  from race time only. Lunge shades the floor up to a stop line. Lash is a
+  tentacle creeping along the route, then whipping out. Jaws grows two rows of
+  teeth that snap shut. The Tidal wave swells in bands under a curling, foaming
+  crest. The Eruption cracks the floor around a pulsing vent, bursts outward in
+  a ring with flying debris, and rains back down. The HUD meter names the
+  attack, framed in the tier colour from rare up.
 - **Blocks**: colour barriers are solid blocks with a dark outline and simple
   brick joints. Grey final blocks are blue-grey and show damage through cracks, chipped
   corners and darkening. There are no health bars.
