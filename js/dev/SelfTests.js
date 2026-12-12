@@ -9,7 +9,7 @@ import { Game } from '../core/Game.js';
 import { formatLine, planLastWords, tickSeconds } from '../core/LastWords.js';
 import { EventBus } from '../core/EventBus.js';
 import { bindSoundEvents } from '../audio/SoundMap.js';
-import { RNG, hashSeed, randomSeedString, seedFromIndex } from '../core/RNG.js';
+import { RNG, randomSeedString, seedFromIndex } from '../core/RNG.js';
 import { buildQuery, parseQuery } from '../core/Share.js';
 import { LAYOUT, DT, CONTESTANTS, resolveRaceConfig } from '../config/presets.js';
 import { PERSONAS } from '../config/personas.js';
