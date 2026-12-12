@@ -18,6 +18,7 @@ export const PALETTE = {
   ink: '#16171b',
   purple: '#3a1462',
   purpleEdge: '#6a34ab',
+  purpleCrest: '#9468d8',
   grey: '#8f99a7',
   greyLight: '#a3acb8',
   greyDark: '#76808e',
@@ -235,7 +236,8 @@ export class Renderer {
     ctx.globalAlpha = 1;
   }
 
-  // Stepped purple: the dotted contour is the committed endpoint, not a hitbox.
+  // Stepped purple. In a tell the shaded floor and the solid line show exactly
+  // how far the lunge will go (the committed endpoint, not a hitbox).
   drawDanger(sim, vis) {
     const dz = sim.danger, d = dz.dist;
     const { ctx } = this;
@@ -259,7 +261,9 @@ export class Renderer {
     const colR = Math.min(cols, Math.ceil(vis.x1 / TILE) + 1);
     const tell = dz.phase === 'tell', surge = dz.phase === 'surge';
     const band = tell ? 8 + Math.floor(dz.charge * 4) * TILE : surge ? 12 : 6;
-    const drawRuns = (lo, hi, dotted = false) => {
+    // merged: one path for the whole layer, so a translucent fill has no seams.
+    const drawRuns = (lo, hi, merged = false) => {
+      if (merged) ctx.beginPath();
       for (let ty = viewTop; ty < viewBot; ty++) {
         let run = -1;
         const row = ty * cols;
@@ -267,21 +271,33 @@ export class Renderer {
           let on = false;
           if (tx < colR) {
             const i = row + tx, v = f.danger[i];
-            on = f.floor[i] === 1 && v < hi && v >= lo && (!dotted || ((tx >> 1) + (ty >> 1)) % 2 === 0);
+            on = f.floor[i] === 1 && v < hi && v >= lo;
           }
           if (on && run < 0) run = tx;
-          else if (!on && run >= 0) { ctx.fillRect(run * TILE, ty * TILE, (tx - run) * TILE, TILE + 0.3); run = -1; }
+          else if (!on && run >= 0) {
+            if (merged) ctx.rect(run * TILE, ty * TILE, (tx - run) * TILE, TILE);
+            else ctx.fillRect(run * TILE, ty * TILE, (tx - run) * TILE, TILE + 0.3);
+            run = -1;
+          }
         }
       }
+      if (merged) ctx.fill();
     };
     ctx.fillStyle = PALETTE.purple;
     drawRuns(-Infinity, d - band);
     ctx.fillStyle = PALETTE.purpleEdge;
     drawRuns(d - band, d);
-    if (tell || surge) drawRuns(Math.max(d, dz.reach - TILE), dz.reach, true);
+    if (tell || surge) {
+      // Shade the floor it is about to take (darker as the tell charges), then
+      // a solid stepped line where it stops. 6 px keeps diagonal lines unbroken.
+      ctx.globalAlpha = surge ? 0.32 : 0.1 + Math.floor(dz.charge * 3) * 0.08;
+      drawRuns(d, dz.reach - 6, true);
+      ctx.globalAlpha = 1;
+      drawRuns(Math.max(d, dz.reach - 6), dz.reach);
+    }
     if (surge) {
-      ctx.fillStyle = PALETTE.wall;
-      drawRuns(d - TILE, d, true);
+      ctx.fillStyle = PALETTE.purpleCrest;
+      drawRuns(d - 6, d);
     }
     if (!dz.target || d < 32) return;
 
