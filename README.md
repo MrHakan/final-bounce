@@ -181,7 +181,8 @@ differently in another browser family.
   crush anyone while the puzzle is locked. Once the lanes are clear and at least
   two racers are still running, it can lunge at the last racer. It waits until
   the racer is in the outer third of its reach (usually 24–36 px ahead), then
-  stops for 0.75 s. A dotted line marks how far it will go.
+  stops for 0.75 s. The floor it will take is shaded, with a
+  solid line where the lunge stops.
   It lunges to the line in 0.3 s, then runs at half speed for 0.6 s. The lunge
   covers at most 36 px (less at low speed caps). It cannot take out the last
   racer. Warnings are at least 5 s apart. At 16 course px from the first
