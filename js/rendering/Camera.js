@@ -138,6 +138,26 @@ export class Camera {
     } else { this.shakeAmp = 0; this.shakeX = 0; this.shakeY = 0; }
   }
 
+  // Keep tracking the pack underneath the shot so the return has no jump.
+  closeUp(victim, killer, contact, k, speaker = null, pan = 0) {
+    const cam = Object.create(this);
+    cam.zoom = this.zoom + (3.8 - this.zoom) * k;
+    const threat = killer || contact;
+    const blend = (origin, centre, target) =>
+      (origin + centre / this.zoom) * (1 - k) + target * k - centre / cam.zoom;
+    // Leave the contact in shot; only pan as far as the new speaker needs.
+    const aim = (axis, margin) => {
+      const target = victim[axis] * 0.6 + threat[axis] * 0.25 + contact[axis] * 0.15;
+      if (!speaker) return target;
+      const delta = speaker[axis] - target;
+      return target + pan * (delta - Math.max(-margin, Math.min(margin, delta)));
+    };
+    cam.x = blend(this.x, VIEW_W * 0.48, aim('x', 24));
+    cam.y = blend(this.y, VIEW_H * 0.55, aim('y', 32));
+    cam.pip = this.pip && { ...this.pip, alpha: this.pip.alpha * (1 - k) };
+    return cam;
+  }
+
   clampToCourse() {
     const b = this.bounds, z = this.zoom;
     const minX = b.x - FRAME.x / z, maxX = b.x + b.w - (FRAME.x + FRAME.w) / z;

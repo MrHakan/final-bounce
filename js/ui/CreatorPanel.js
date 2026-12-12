@@ -120,6 +120,7 @@ export class CreatorPanel {
       $(id).disabled = off;
     }
     $('seedInput').disabled = this.busy;
+    $('viewTalk').disabled = this.busy || rec;
     for (const [id] of Object.values(CFG_FIELDS)) $(id).disabled = this.busy;
     $('btnStopRec').disabled = !this.stopWaiter;
     $('btnCancelRender').disabled = !this.exporting;
@@ -302,6 +303,8 @@ export class CreatorPanel {
     const v = this.game.view;
     $('viewCamera').value = v.camera;
     $('viewCamera').onchange = (e) => { v.camera = e.target.value; };
+    $('viewTalk').value = v.talk;
+    $('viewTalk').onchange = (e) => { v.talk = e.target.value; };
     for (const el of document.querySelectorAll('[data-view]')) {
       el.checked = !!v[el.dataset.view];
       el.onchange = () => {

@@ -83,7 +83,7 @@ GENERATE → WATCH → (REPLAY) → RENDER → DOWNLOAD → NEW SEED
 | Seed & course | world seed, Build course, Random seed, Copy seed, Copy link, preset, racers, map size |
 | Interesting race | minimum score, maximum candidates, Generate interesting race |
 | Race settings | difficulty (Easy/Normal/Hard/Chaos), race mode (First wins / Survivors finish), map complexity, barrier density, map length, final wall HP, purple pursuit (Alive / Classic), purple speed, contestant speed, course pull, blade kills, blade on/off, reject bad races |
-| View | camera (Auto/Static/Follow pack/Follow leader), close camera, particles, trails, camera shake, text overlays, HUD, title over the start, intro card, countdown, death markers, safe-area guide, debug view, end text |
+| View | camera (Auto/Static/Follow pack/Follow leader), close camera, particles, trails, camera shake, text overlays, talk (Full/Last words only/Off), HUD, title over the start, intro card, countdown, death markers, safe-area guide, debug view, end text |
 | Sound | master, effects and music volume, mute, test sound |
 | Export video | frame rate (60/30), quality, format (only formats this browser can encode), Render video, Cancel, Auto: find race + render, Batch, Download, Copy caption, Convert to MP4 (only when the file is WebM), Live capture |
 | Cover image | moment (current/start/middle/finish), overlay text, Capture cover (1080×1920 PNG) |
@@ -95,6 +95,71 @@ Keyboard: `Space` play/pause · `R` restart · `N` new seed · `G` interesting r
 Presets: **Short reel** (aims for 20–30 s), **Medium reel** (25–40 s), **Chaos**,
 **Close race**, **Hard pursuit**, **Long course** and **Expedition**. A fresh studio session opens a six-racer Expedition. Its XL map has 14, 17 or 20 halls depending on complexity, including a switchyard and a bumper gallery. The course overview shows the actual tower, simulated duration and drama score before recording.
 Target durations are aims, not guarantees. The race is never scripted.
+
+### Talk: last words and replies
+
+**View → Talk** picks *Full* (default), *Last words only* or *Off*. Off keeps the
+normal race camera, speed and callouts. Talk never changes the result or the
+share link.
+
+Each colour is a character with its own voice, bubble and blip sound:
+
+| Colour | Character | Sample line |
+| --- | --- | --- |
+| Red | Hothead | THIS GAME IS RIGGED! |
+| Blue | Cool one | cool. fine. |
+| Yellow | Panicker | NO NO NO NO NO!! |
+| Green | Zen surfer | it's all flow, man... |
+| Orange | Streamer | CLIP THAT!! |
+| Pink | Drama queen | Tell my story... |
+| Teal | Nerd | Survival odds: 0.0%. |
+| Ivory | Old gentleman | I say, how damp. |
+
+`js/config/dialogue.js` holds 856 lines. Every character has five pools: crushed
+by the purple, cut by the blade, taunting the racer it just cut, reacting to a
+racer crushed nearby, and dying while leading or near the finish. Every pair also
+has its own lines (328). When that pair meets they are used for every reaction
+and about two times in three for blade lines and taunts.
+Relationships give the pair lines their flavour:
+
+| Pair | Relationship |
+| --- | --- |
+| Red – Blue | Rivals. Blue's calm drives Red mad. |
+| Yellow – Teal | Teal "calms" Yellow with terrifying odds. |
+| Pink – Ivory | Pink swoons, Ivory is flustered. |
+| Orange – Green | Streamer and his one loyal viewer. |
+| Red – Orange | Both fight for the camera. |
+| Blue – Green | Quiet chill buddies. |
+| Yellow – Red | Yellow is scared of Red. |
+| Teal – Orange | Teal fact-checks Orange. |
+| Pink – everyone | Every death is about her. |
+| Ivory – everyone | Calls everyone Master or Miss. |
+
+A death moment is an exchange of at most two bubbles:
+
+1. **Last words.** The camera zooms to 3.8× and the race slows. The victim's line
+   types out and stays complete for at least 0.68 s before the hit.
+2. **Reply** (Full only). After a blade kill the killer taunts. After a purple
+   death a racer inside the zoomed view reacts: a racer with a relationship to
+   the victim always does, any other racer half the time. The camera pans just
+   enough to keep the replier in shot.
+
+No clutter:
+
+- One bubble on screen at a time. The reply opens 0.12 s after the last words
+  close and stays at most 1.04 s.
+- The reply plays in the same slow-motion shot. A shot with a reply runs at ⅜
+  speed (1.4 s of race over 3.07 s), a shot without one at ⅙ (0.73 s over 2.4 s).
+  Both add 1⅔ s.
+- At most two shots and four bubbles per race, so at most 3⅓ s extra. Deaths
+  less than 1 s of race time after the last shot get none. In *First wins*,
+  nothing after the first finish.
+- No reply when the next shot would start within 2.5 s, within 6 s of the last
+  reply, or when the replier finishes during the shot.
+- One-line callouts are held back while a shot is up.
+
+The seed, the speaker and the death tick pick each line; a line is never used
+twice in a race. Replays and exports use the same timing at 1×.
 
 ## Seeds and determinism
 

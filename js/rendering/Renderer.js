@@ -854,8 +854,900 @@ export class Renderer {
         ctx.globalAlpha = 1;
       });
     }
+    if (pres.lastWords) this.drawLastWords(pres.lastWords);
     if (pres.card) this.drawResult(pres.card, sim);
     if (pres.coverText) this.text(pres.coverText, cx, 170, { size: 40, align: 'center', outline: 5, spacing: 1.5 });
+  }
+
+  static LW_SAFE = { l: 12, t: 124, b: 760, rTop: 528, rBot: 480, splitY: 480 };
+  static LW_STYLES = {
+    shout:    { size: 24, family: FONT_LABEL, weight: 700, spacing: 0.5, padX: 20, padY: 11, headH: 0,  minW: 100, maxW: 280, mT: 15, mB: 16, mS: 16 },
+    flat:     { size: 18, family: FONT_LABEL, weight: 600, spacing: 0.3, padX: 16, padY: 9,  headH: 0,  minW: 84,  maxW: 280, mT: 4,  mB: 6,  mS: 5  },
+    shaky:    { size: 21, family: FONT_LABEL, weight: 700, spacing: 0.4, padX: 16, padY: 10, headH: 0,  minW: 96,  maxW: 280, mT: 8,  mB: 9,  mS: 16 },
+    soft:     { size: 20, family: FONT_LABEL, weight: 600, spacing: 0.3, padX: 22, padY: 12, headH: 0,  minW: 108, maxW: 276, mT: 15, mB: 15, mS: 16 },
+    loud:     { size: 22, family: FONT_LABEL, weight: 700, spacing: 0.5, padX: 16, padY: 10, headH: 0,  minW: 108, maxW: 276, mT: 16, mB: 12, mS: 10 },
+    fancy:    { size: 21, family: FONT_LABEL, weight: 600, spacing: 0.3, padX: 22, padY: 12, headH: 0,  minW: 104, maxW: 276, mT: 12, mB: 13, mS: 13 },
+    terminal: { size: 18, family: FONT_MONO,  weight: 600, spacing: 0,   padX: 12, padY: 9,  headH: 15, minW: 126, maxW: 296, mT: 4,  mB: 6,  mS: 5  },
+    classic:  { size: 20, family: FONT_LABEL, weight: 600, spacing: 0.3, padX: 22, padY: 10, headH: 0,  minW: 100, maxW: 280, mT: 4,  mB: 6,  mS: 5  },
+  };
+
+  // Last words: one speaker at a time, in screen space under the result card.
+  //   lw.kind : 'last' (victim) | 'reply' (killer or witness)
+  //   lw.id/name/color/light/dark : the racer's colour
+  //   lw.persona : PERSONAS entry (js/config/personas.js); persona.bubble is the style key
+  //   lw.text    : the finished line (case already applied)
+  //   lw.shown   : characters typed so far (0..text.length)
+  //   lw.age, lw.dur : seconds since the bubble opened / how long it stays
+  //   lw.x, lw.y : racer centre on screen (logical px, 540x960); lw.size: its side on screen
+  //   lw.alive   : false once the racer has died (the bubble may linger)
+  drawLastWords(lw) {
+    if (!lw || lw.dur <= 0 || lw.age < 0 || lw.age >= lw.dur) return;
+    const { ctx } = this;
+    const key = lw.persona?.bubble && Renderer.LW_STYLES[lw.persona.bubble] ? lw.persona.bubble : 'classic';
+    const spec = Renderer.LW_STYLES[key];
+    const alive = lw.alive !== false;
+
+    // Pop in (~0.12s with overshoot), shrink cleanly away over the last ~0.15s.
+    const inT = clamp01(lw.age / 0.12);
+    const inScale = inT < 0.72
+      ? Math.pow(inT / 0.72, 0.75) * 1.08
+      : 1.08 - 0.08 * ease((inT - 0.72) / 0.28);
+    const outT = clamp01((lw.dur - lw.age) / 0.15);
+    const scale = inScale * ease(outT);
+    if (scale <= 0.02) return;
+
+    // Tiny expressive face on the living racer square.
+    if (alive && lw.size >= 10) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(clamp01(lw.age / 0.07), ease(outT));
+      this.lwDrawFace(lw, key);
+      ctx.restore();
+    }
+
+    // Wrap full finished text so the bubble never shifts size while typing.
+    const fullText = key === 'flat' ? (lw.text || '').toLowerCase() : (lw.text || '');
+    const wrap = this.lwWrapText(fullText, spec, key);
+    const lineH = Math.round(spec.size * 1.18);
+    const padL = spec.padX + (key === 'flat' ? 6 : 0);
+    const padR = spec.padX;
+    const bw = Math.max(spec.minW, Math.ceil(wrap.maxW + padL + padR));
+    const bh = spec.headH + spec.padY * 2 + wrap.lines.length * lineH;
+
+    // Place bubble in safe bounds without covering the racer.
+    const margin = { l: spec.mS, r: spec.mS, t: spec.mT, b: spec.mB };
+    const place = this.lwPlace(lw, bw, bh, margin);
+    let { bx, by, side, ax, ay, tipX, tipY } = place;
+
+    // Deterministic per-style idle motion and post-death sag.
+    let tilt = key === 'loud' ? -0.042 : key === 'shout' ? -0.016 : 0;
+    let ox = 0, oy = 0;
+    const shakeStep = alive ? Math.floor(lw.age * 16) : 0;
+    if (alive) {
+      if (key === 'shaky') {
+        ox = (this.lwHash(1, shakeStep) - 0.5) * 2.8;
+        oy = (this.lwHash(2, shakeStep) - 0.5) * 2.8;
+      } else if (key === 'soft') {
+        oy = Math.sin(lw.age * 3.2) * 2.2;
+      }
+    } else {
+      oy = Math.min(4, Renderer.LW_SAFE.b - (by + bh + margin.b));
+      tilt = key === 'loud' ? 0.028 : 0.02;
+    }
+    bx += ox; by += oy; ax += ox; ay += oy;
+
+    // Scale around the tail tip (or anchor) at full alpha so flat shapes stay seamless.
+    const pivX = alive ? tipX : ax;
+    const pivY = alive ? tipY : ay;
+    ctx.save();
+    ctx.translate(pivX, pivY);
+    ctx.scale(scale, scale);
+    ctx.translate(-pivX, -pivY);
+
+    // Apply style tilt around the bubble centre; map tail tip into tilted space.
+    const cx = bx + bw / 2, cy = by + bh / 2;
+    let lTipX = tipX, lTipY = tipY;
+    if (tilt) {
+      ctx.translate(cx, cy);
+      ctx.rotate(tilt);
+      ctx.translate(-cx, -cy);
+      const dx = tipX - cx, dy = tipY - cy;
+      const c = Math.cos(-tilt), s = Math.sin(-tilt);
+      lTipX = cx + dx * c - dy * s;
+      lTipY = cy + dx * s + dy * c;
+    }
+
+    const geom = { bx, by, bw, bh, cx, cy, side, ax, ay, tipX: lTipX, tipY: lTipY, step: shakeStep, alive, spec, padL, padR, lineH };
+    this.lwDrawBody(lw, key, geom);
+    this.lwDrawText(lw, key, wrap, geom);
+    if (!alive) this.lwDrawCracks(lw, key, geom);
+
+    ctx.restore();
+  }
+
+  lwHash(i, step) {
+    const v = Math.sin(i * 12.9898 + step * 78.233) * 43758.5453;
+    return v - Math.floor(v);
+  }
+
+  lwWrapText(text, spec, key) {
+    const { ctx } = this;
+    this.setFont(spec.size, spec.family, spec.weight);
+    if ('letterSpacing' in ctx) ctx.letterSpacing = spec.spacing ? `${spec.spacing}px` : '0px';
+    const prefix = key === 'terminal' ? '> ' : '';
+    const prefixW = prefix ? ctx.measureText(prefix).width : 0;
+    const cursorW = key === 'terminal' ? 12 : 0;
+    const avail = spec.maxW - prefixW - cursorW;
+    const fullW = ctx.measureText(text).width;
+    let lines;
+    if (fullW <= avail || text.length < 4) {
+      lines = [{ text, start: 0, width: fullW }];
+    } else {
+      let best = -1, bestScore = Infinity, bestWa = 0, bestWb = 0;
+      for (let i = 1; i < text.length - 1; i++) {
+        if (text[i] !== ' ') continue;
+        const wa = ctx.measureText(text.slice(0, i)).width + prefixW;
+        const wb = ctx.measureText(text.slice(i + 1)).width + cursorW;
+        const score = Math.max(wa, wb) * 1.15 + Math.abs(wa - wb) * 0.15;
+        if (score < bestScore) { bestScore = score; best = i; bestWa = wa - prefixW; bestWb = wb - cursorW; }
+      }
+      if (best > 0) {
+        lines = [
+          { text: text.slice(0, best), start: 0, width: bestWa },
+          { text: text.slice(best + 1), start: best + 1, width: bestWb },
+        ];
+      } else {
+        const mid = Math.ceil(text.length / 2);
+        lines = [
+          { text: text.slice(0, mid), start: 0, width: ctx.measureText(text.slice(0, mid)).width },
+          { text: text.slice(mid), start: mid, width: ctx.measureText(text.slice(mid)).width },
+        ];
+      }
+    }
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+    const maxW = lines.reduce((m, l, i) => Math.max(m, l.width + (i === 0 ? prefixW : 0) + (i === lines.length - 1 ? cursorW : 0)), 0);
+    return { lines, maxW, prefix, prefixW };
+  }
+
+  lwPlace(lw, bw, bh, m) {
+    const S = Renderer.LW_SAFE;
+    const ow = bw + m.l + m.r, oh = bh + m.t + m.b;
+    const rx = lw.x, ry = lw.y;
+    const half = lw.size / 2 + 3;
+    const rightFor = (y1) => (y1 > S.splitY ? S.rBot : S.rTop);
+    const clamp = (v, lo, hi) => (hi < lo ? lo : v < lo ? lo : v > hi ? hi : v);
+    const hits = (ox0, oy0) => ox0 < rx + half && ox0 + ow > rx - half && oy0 < ry + half && oy0 + oh > ry - half;
+
+    const trySide = (side, gap) => {
+      let ox0, oy0;
+      if (side === 'top') {
+        oy0 = ry - half - gap - oh;
+        if (oy0 < S.t || oy0 + oh > S.b) return null;
+        ox0 = clamp(rx - ow / 2, S.l, rightFor(oy0 + oh) - ow);
+      } else if (side === 'bottom') {
+        oy0 = ry + half + gap;
+        if (oy0 < S.t || oy0 + oh > S.b) return null;
+        ox0 = clamp(rx - ow / 2, S.l, rightFor(oy0 + oh) - ow);
+      } else if (side === 'left') {
+        oy0 = clamp(ry - oh / 2, S.t, S.b - oh);
+        ox0 = rx - half - gap - ow;
+      } else {
+        oy0 = clamp(ry - oh / 2, S.t, S.b - oh);
+        ox0 = rx + half + gap;
+      }
+      const maxR = rightFor(oy0 + oh);
+      if (ox0 < S.l || ox0 + ow > maxR || oy0 < S.t || oy0 + oh > S.b) return null;
+      if (hits(ox0, oy0)) return null;
+      return { side, ox0, oy0 };
+    };
+
+    const sides = rx > VIEW_W / 2 ? ['top', 'bottom', 'left', 'right'] : ['top', 'bottom', 'right', 'left'];
+    let picked = null;
+    for (const gap of [16, 9]) {
+      for (const s of sides) { picked = trySide(s, gap); if (picked) break; }
+      if (picked) break;
+    }
+    if (!picked) {
+      const above = ry - S.t >= S.b - ry;
+      const oy0 = above ? S.t : S.b - oh;
+      const ox0 = clamp(rx - ow / 2, S.l, rightFor(oy0 + oh) - ow);
+      picked = { side: above ? 'top' : 'bottom', ox0, oy0 };
+    }
+
+    const bx = picked.ox0 + m.l, by = picked.oy0 + m.t;
+    const insetH = Math.min(20, bw * 0.28), insetV = Math.min(14, bh * 0.32);
+    let ax, ay, tipX, tipY;
+    if (picked.side === 'top') {
+      ax = clamp(rx, bx + insetH, bx + bw - insetH); ay = by + bh;
+      tipX = clamp(rx, 8, VIEW_W - 8); tipY = ry - half + 2;
+    } else if (picked.side === 'bottom') {
+      ax = clamp(rx, bx + insetH, bx + bw - insetH); ay = by;
+      tipX = clamp(rx, 8, VIEW_W - 8); tipY = ry + half - 2;
+    } else if (picked.side === 'left') {
+      ax = bx + bw; ay = clamp(ry, by + insetV, by + bh - insetV);
+      tipX = rx - half + 2; tipY = clamp(ry, S.t, S.b);
+    } else {
+      ax = bx; ay = clamp(ry, by + insetV, by + bh - insetV);
+      tipX = rx + half - 2; tipY = clamp(ry, S.t, S.b);
+    }
+    // Cap tail reach if clamped far from an extreme corner.
+    const dx = tipX - ax, dy = tipY - ay, dist = Math.hypot(dx, dy);
+    if (dist > 52) { tipX = ax + (dx / dist) * 52; tipY = ay + (dy / dist) * 52; }
+    return { bx, by, side: picked.side, ax, ay, tipX, tipY };
+  }
+
+  // Build tail geometry vectors: base tangent (tx, ty) and inward offset (nx, ny).
+  lwTailBasis(g, baseHalf) {
+    let tx = 0, ty = 0, nx = 0, ny = 0;
+    if (g.side === 'top')    { tx = 1; ny = -1; }
+    else if (g.side === 'bottom') { tx = 1; ny = 1; }
+    else if (g.side === 'left')   { ty = 1; nx = -1; }
+    else                          { ty = 1; nx = 1; }
+    const bx = g.ax + nx * 3, by = g.ay + ny * 3;
+    const p0x = bx - tx * baseHalf, p0y = by - ty * baseHalf;
+    const p1x = bx + tx * baseHalf, p1y = by + ty * baseHalf;
+    // When dead, shorten the tail into a broken stub so it visibly detaches.
+    const reach = g.alive ? 1 : 0.42;
+    const tipX = g.ax + (g.tipX - g.ax) * reach;
+    const tipY = g.ay + (g.tipY - g.ay) * reach;
+    return { p0x, p0y, p1x, p1y, tipX, tipY, tx, ty, nx, ny };
+  }
+
+  lwRoundRectPath(x, y, w, h, r) {
+    const { ctx } = this;
+    ctx.beginPath();
+    if (r <= 0) ctx.rect(x, y, w, h);
+    else if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
+    else {
+      const rr = Math.min(r, w / 2, h / 2);
+      ctx.moveTo(x + rr, y);
+      ctx.arcTo(x + w, y, x + w, y + h, rr);
+      ctx.arcTo(x + w, y + h, x, y + h, rr);
+      ctx.arcTo(x, y + h, x, y, rr);
+      ctx.arcTo(x, y, x + w, y, rr);
+      ctx.closePath();
+    }
+  }
+
+  lwDrawBody(lw, key, g) {
+    const { ctx } = this;
+    const { bx, by, bw, bh, alive } = g;
+    const ink = PALETTE.ink;
+    const accent = alive ? lw.color : '#7b828e';
+    const dark = alive ? lw.dark : '#525864';
+    const deadFill = '#c8ccd3';
+
+    if (key === 'shout') {
+      const fill = alive ? '#fffcf4' : deadFill;
+      const pts = this.lwShoutPoints(g);
+      const t = this.lwTailBasis(g, 9);
+      const trace = (ox, oy) => {
+        ctx.beginPath();
+        pts.forEach(([x, y], i) => (i ? ctx.lineTo(x + ox, y + oy) : ctx.moveTo(x + ox, y + oy)));
+        ctx.closePath();
+      };
+      const traceTail = (ox, oy) => {
+        const mx = (g.ax + t.tipX) * 0.5 + t.tx * 5, my = (g.ay + t.tipY) * 0.5 + t.ty * 5;
+        ctx.beginPath();
+        ctx.moveTo(t.p0x + ox, t.p0y + oy);
+        ctx.lineTo(mx - t.tx * 2 + ox, my - t.ty * 2 + oy);
+        ctx.lineTo(t.tipX + ox, t.tipY + oy);
+        ctx.lineTo(mx + t.tx * 3.5 + ox, my + t.ty * 3.5 + oy);
+        ctx.lineTo(t.p1x + ox, t.p1y + oy);
+        ctx.closePath();
+      };
+      // Hard offset shadow + outer ink + thick colour rim + crisp fill.
+      ctx.lineJoin = 'miter'; ctx.miterLimit = 3;
+      ctx.fillStyle = ink;
+      trace(3, 3.5); ctx.fill(); traceTail(3, 3.5); ctx.fill();
+      ctx.strokeStyle = ink; ctx.lineWidth = 10;
+      trace(0, 0); ctx.stroke(); traceTail(0, 0); ctx.stroke();
+      ctx.strokeStyle = accent; ctx.lineWidth = 5.2;
+      trace(0, 0); ctx.stroke(); traceTail(0, 0); ctx.stroke();
+      ctx.fillStyle = fill;
+      trace(0, 0); ctx.fill(); traceTail(0, 0); ctx.fill();
+      return;
+    }
+
+    if (key === 'flat') {
+      const fill = alive ? '#f2f5f7' : deadFill;
+      const t = this.lwTailBasis(g, 5.5);
+      const traceTail = (ox, oy) => {
+        ctx.beginPath();
+        ctx.moveTo(t.p0x + ox, t.p0y + oy);
+        ctx.lineTo(t.tipX + ox, t.tipY + oy);
+        ctx.lineTo(t.p1x + ox, t.p1y + oy);
+        ctx.closePath();
+      };
+      ctx.lineJoin = 'miter'; ctx.miterLimit = 3;
+      ctx.fillStyle = ink;
+      ctx.fillRect(bx + 2.5, by + 2.5, bw, bh);
+      traceTail(2.5, 2.5); ctx.fill();
+      ctx.strokeStyle = ink; ctx.lineWidth = 3.6;
+      ctx.strokeRect(bx, by, bw, bh);
+      traceTail(0, 0); ctx.stroke();
+      ctx.fillStyle = fill;
+      ctx.fillRect(bx, by, bw, bh);
+      traceTail(0, 0); ctx.fill();
+      // Left colour accent bar flush against the ink border.
+      ctx.fillStyle = accent;
+      ctx.fillRect(bx, by, 5, bh);
+      return;
+    }
+
+    if (key === 'shaky') {
+      const fill = alive ? '#fff7d4' : deadFill;
+      const pts = this.lwShakyPoints(g);
+      const t = this.lwTailBasis(g, 7);
+      const traceBody = (ox, oy) => {
+        ctx.beginPath();
+        const n = pts.length;
+        for (let i = 0; i < n; i++) {
+          const p0 = pts[i], p1 = pts[(i + 1) % n];
+          const mx = (p0[0] + p1[0]) * 0.5 + ox, my = (p0[1] + p1[1]) * 0.5 + oy;
+          if (i === 0) ctx.moveTo(mx, my);
+          else ctx.quadraticCurveTo(p0[0] + ox, p0[1] + oy, mx, my);
+        }
+        const p0 = pts[0], p1 = pts[1];
+        ctx.quadraticCurveTo(p0[0] + ox, p0[1] + oy, (p0[0] + p1[0]) * 0.5 + ox, (p0[1] + p1[1]) * 0.5 + oy);
+        ctx.closePath();
+      };
+      const j = (k) => (this.lwHash(k + 90, g.step) - 0.5) * 4;
+      const traceTail = (ox, oy) => {
+        const m1x = g.ax + (t.tipX - g.ax) * 0.48 + t.tx * (2.5 + j(1));
+        const m1y = g.ay + (t.tipY - g.ay) * 0.48 + t.ty * (2.5 + j(2));
+        ctx.beginPath();
+        ctx.moveTo(t.p0x + ox, t.p0y + oy);
+        ctx.lineTo(m1x - t.tx * 3 + ox, m1y - t.ty * 3 + oy);
+        ctx.lineTo(t.tipX + ox, t.tipY + oy);
+        ctx.lineTo(m1x + t.tx * 3 + ox, m1y + t.ty * 3 + oy);
+        ctx.lineTo(t.p1x + ox, t.p1y + oy);
+        ctx.closePath();
+      };
+      ctx.lineJoin = 'round';
+      ctx.fillStyle = ink;
+      traceBody(2.5, 3); ctx.fill(); traceTail(2.5, 3); ctx.fill();
+      ctx.strokeStyle = ink; ctx.lineWidth = 9.5;
+      traceBody(0, 0); ctx.stroke(); traceTail(0, 0); ctx.stroke();
+      ctx.strokeStyle = accent; ctx.lineWidth = 5;
+      traceBody(0, 0); ctx.stroke(); traceTail(0, 0); ctx.stroke();
+      ctx.fillStyle = fill;
+      traceBody(0, 0); ctx.fill(); traceTail(0, 0); ctx.fill();
+      // Deterministic panic vibration arcs clear of the outer stroke.
+      if (alive) {
+        ctx.strokeStyle = ink; ctx.lineWidth = 1.7; ctx.lineCap = 'round';
+        const d0 = (this.lwHash(5, g.step) - 0.5) * 1.8;
+        ctx.beginPath();
+        ctx.moveTo(bx - 10, by + 5 + d0); ctx.quadraticCurveTo(bx - 13.5, by + bh * 0.5 + d0, bx - 10, by + bh - 6 + d0);
+        ctx.moveTo(bx - 14.5, by + 9 + d0); ctx.quadraticCurveTo(bx - 17, by + bh * 0.5 + d0, bx - 14.5, by + bh - 10 + d0);
+        ctx.moveTo(bx + bw + 10, by + 5 - d0); ctx.quadraticCurveTo(bx + bw + 13.5, by + bh * 0.5 - d0, bx + bw + 10, by + bh - 6 - d0);
+        ctx.moveTo(bx + bw + 14.5, by + 9 - d0); ctx.quadraticCurveTo(bx + bw + 17, by + bh * 0.5 - d0, bx + bw + 14.5, by + bh - 10 - d0);
+        ctx.stroke();
+      }
+      return;
+    }
+
+    if (key === 'soft') {
+      const fill = alive ? '#f3faf1' : deadFill;
+      const puffs = this.lwCloudPuffs(g);
+      const drawCloud = (pad, ox, oy) => {
+        ctx.beginPath();
+        for (const [x, y, r] of puffs) {
+          const rr = Math.max(1, r + pad);
+          ctx.moveTo(x + ox + rr, y + oy);
+          ctx.arc(x + ox, y + oy, rr, 0, Math.PI * 2);
+        }
+        ctx.fill();
+        this.lwRoundRectPath(bx - pad + ox, by - pad + oy, bw + pad * 2, bh + pad * 2, 16);
+        ctx.fill();
+      };
+      // Seamless layered cloud: shadow -> ink -> green rim -> soft mint fill.
+      ctx.fillStyle = ink; drawCloud(2.2, 2, 3);
+      ctx.fillStyle = ink; drawCloud(2.2, 0, 0);
+      ctx.fillStyle = accent; drawCloud(0, 0, 0);
+      ctx.fillStyle = fill; drawCloud(-3.2, 0, 0);
+      // Trailing thought-cloud dots pointing at the racer (faded hollow rings on death).
+      const dots = alive ? [[0.42, 6], [0.8, 3.6]] : [[0.3, 4.8], [0.58, 3]];
+      for (const [u, r] of dots) {
+        const dx = g.ax + (g.tipX - g.ax) * u;
+        const dy = g.ay + (g.tipY - g.ay) * u;
+        if (alive) {
+          ctx.fillStyle = ink; ctx.beginPath(); ctx.arc(dx + 1.5, dy + 2, r + 1.8, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = ink; ctx.beginPath(); ctx.arc(dx, dy, r + 1.8, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = accent; ctx.beginPath(); ctx.arc(dx, dy, r, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(dx, dy, Math.max(1, r - 2), 0, Math.PI * 2); ctx.fill();
+        } else {
+          ctx.strokeStyle = ink; ctx.lineWidth = 1.4;
+          ctx.beginPath(); ctx.arc(dx, dy, r, 0, Math.PI * 2); ctx.stroke();
+        }
+      }
+      return;
+    }
+
+    if (key === 'loud') {
+      const trim = alive ? '#fffdf7' : '#dce0e6';
+      const body = alive ? lw.color : '#9ca2ac';
+      const t = this.lwTailBasis(g, 8.5);
+      const r = 10;
+      const traceTail = (ox, oy) => {
+        ctx.beginPath();
+        ctx.moveTo(t.p0x + ox, t.p0y + oy);
+        ctx.lineTo(t.tipX + ox, t.tipY + oy);
+        ctx.lineTo(t.p1x + ox, t.p1y + oy);
+        ctx.closePath();
+      };
+      // Die-cut sticker: hard drop shadow -> ink -> thick white vinyl -> inner ink -> orange body.
+      ctx.lineJoin = 'round';
+      ctx.fillStyle = ink;
+      this.lwRoundRectPath(bx - 5 + 3.5, by - 5 + 4, bw + 10, bh + 10, r + 4); ctx.fill();
+      traceTail(3.5, 4); ctx.strokeStyle = ink; ctx.lineWidth = 10; ctx.stroke(); ctx.fill();
+      ctx.strokeStyle = ink; ctx.lineWidth = 13.5;
+      this.lwRoundRectPath(bx, by, bw, bh, r); ctx.stroke();
+      traceTail(0, 0); ctx.stroke();
+      ctx.strokeStyle = trim; ctx.lineWidth = 8.5;
+      this.lwRoundRectPath(bx, by, bw, bh, r); ctx.stroke();
+      traceTail(0, 0); ctx.stroke();
+      ctx.strokeStyle = ink; ctx.lineWidth = 3.2;
+      this.lwRoundRectPath(bx, by, bw, bh, r); ctx.stroke();
+      traceTail(0, 0); ctx.stroke();
+      ctx.fillStyle = body;
+      this.lwRoundRectPath(bx, by, bw, bh, r); ctx.fill();
+      traceTail(0, 0); ctx.fill();
+      // Compact streamer LIVE / OFF badge perched on top-left corner.
+      const pillX = bx + 10, pillY = by - 11, pillW = 42, pillH = 15;
+      ctx.fillStyle = ink;
+      this.lwRoundRectPath(pillX, pillY, pillW, pillH, 3); ctx.fill();
+      ctx.strokeStyle = trim; ctx.lineWidth = 1.5; ctx.stroke();
+      const blink = alive && (lw.age % 0.5) < 0.34;
+      ctx.beginPath(); ctx.arc(pillX + 8.5, pillY + pillH / 2, 3, 0, Math.PI * 2);
+      if (alive) { ctx.fillStyle = blink ? '#ff3b47' : '#8a232b'; ctx.fill(); }
+      else { ctx.strokeStyle = '#9aa0aa'; ctx.lineWidth = 1.2; ctx.stroke(); }
+      this.text(alive ? 'LIVE' : 'OFF', pillX + 15, pillY + pillH / 2 + 0.5, {
+        size: 9, family: FONT_MONO, weight: 600, color: alive ? '#fffdf7' : '#9aa0aa',
+      });
+      return;
+    }
+
+    if (key === 'fancy') {
+      const fill = alive ? '#fff4fa' : deadFill;
+      const scallops = this.lwScallops(g);
+      const t = this.lwTailBasis(g, 7.5);
+      const drawScallopBody = (pad, ox, oy) => {
+        ctx.beginPath();
+        for (const [x, y, r] of scallops) {
+          const rr = Math.max(1, r + pad);
+          ctx.moveTo(x + ox + rr, y + oy);
+          ctx.arc(x + ox, y + oy, rr, 0, Math.PI * 2);
+        }
+        ctx.fill();
+        this.lwRoundRectPath(bx - pad + ox, by - pad + oy, bw + pad * 2, bh + pad * 2, 8);
+        ctx.fill();
+      };
+      // Graceful curved theatrical S-tail.
+      const cx0 = g.ax + (t.tipX - g.ax) * 0.45 + t.tx * 7;
+      const cy0 = g.ay + (t.tipY - g.ay) * 0.45 + t.ty * 7;
+      const traceTail = (ox, oy) => {
+        ctx.beginPath();
+        ctx.moveTo(t.p0x + ox, t.p0y + oy);
+        ctx.quadraticCurveTo(cx0 - t.tx * 3 + ox, cy0 - t.ty * 3 + oy, t.tipX + ox, t.tipY + oy);
+        ctx.quadraticCurveTo(cx0 + t.tx * 5 + ox, cy0 + t.ty * 5 + oy, t.p1x + ox, t.p1y + oy);
+        ctx.closePath();
+      };
+      ctx.lineJoin = 'round';
+      ctx.fillStyle = ink; drawScallopBody(2, 2.5, 3);
+      traceTail(2.5, 3); ctx.fill();
+      ctx.fillStyle = ink; drawScallopBody(2, 0, 0);
+      ctx.strokeStyle = ink; ctx.lineWidth = 8.4; traceTail(0, 0); ctx.stroke();
+      ctx.fillStyle = accent; drawScallopBody(0, 0, 0);
+      ctx.strokeStyle = accent; ctx.lineWidth = 4.4; traceTail(0, 0); ctx.stroke();
+      ctx.fillStyle = fill; drawScallopBody(-2.8, 0, 0);
+      traceTail(0, 0); ctx.fill();
+      // Delicate inner theatrical pinstripe and tiny corner diamonds.
+      ctx.strokeStyle = accent; ctx.lineWidth = 1.1;
+      this.lwRoundRectPath(bx + 3, by + 3, bw - 6, bh - 6, 5); ctx.stroke();
+      ctx.fillStyle = dark;
+      for (const [dx, dy] of [[bx + 4, by + 4], [bx + bw - 4, by + 4], [bx + 4, by + bh - 4], [bx + bw - 4, by + bh - 4]]) {
+        ctx.beginPath();
+        ctx.moveTo(dx, dy - 2.8); ctx.lineTo(dx + 2.8, dy); ctx.lineTo(dx, dy + 2.8); ctx.lineTo(dx - 2.8, dy);
+        ctx.closePath(); ctx.fill();
+      }
+      return;
+    }
+
+    if (key === 'terminal') {
+      const bg = alive ? '#131b1c' : '#1e2228';
+      const bar = alive ? dark : '#2d333c';
+      const t = this.lwTailBasis(g, 6);
+      const traceTail = (ox, oy) => {
+        ctx.beginPath();
+        ctx.moveTo(t.p0x + ox, t.p0y + oy);
+        ctx.lineTo(t.tipX + ox, t.tipY + oy);
+        ctx.lineTo(t.p1x + ox, t.p1y + oy);
+        ctx.closePath();
+      };
+      ctx.lineJoin = 'miter'; ctx.miterLimit = 3;
+      ctx.fillStyle = ink;
+      ctx.fillRect(bx + 3, by + 3, bw, bh);
+      if (alive) { traceTail(3, 3); ctx.fill(); }
+      ctx.strokeStyle = ink; ctx.lineWidth = 6.5;
+      ctx.strokeRect(bx, by, bw, bh);
+      if (alive) { traceTail(0, 0); ctx.stroke(); }
+      ctx.strokeStyle = accent; ctx.lineWidth = 2.6;
+      ctx.strokeRect(bx, by, bw, bh);
+      if (alive) { traceTail(0, 0); ctx.stroke(); }
+      ctx.fillStyle = bg;
+      ctx.fillRect(bx, by, bw, bh);
+      if (alive) { traceTail(0, 0); ctx.fill(); }
+      else {
+        // Broken dashed signal line with x when disconnected.
+        ctx.strokeStyle = accent; ctx.lineWidth = 1.6;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(g.ax, g.ay); ctx.lineTo(t.tipX, t.tipY); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(t.tipX - 3, t.tipY - 3); ctx.lineTo(t.tipX + 3, t.tipY + 3);
+        ctx.moveTo(t.tipX + 3, t.tipY - 3); ctx.lineTo(t.tipX - 3, t.tipY + 3);
+        ctx.stroke();
+      }
+      // Title bar with 3 tiny pixel dots and status tag.
+      const hh = g.spec.headH;
+      ctx.fillStyle = bar;
+      ctx.fillRect(bx + 1.3, by + 1.3, bw - 2.6, hh - 1.3);
+      ctx.fillStyle = accent;
+      ctx.fillRect(bx + 1, by + hh, bw - 2, 1.2);
+      for (let i = 0; i < 3; i++) {
+        ctx.fillStyle = i === 0 ? accent : (alive ? lw.light : '#7b828e');
+        ctx.fillRect(bx + 6 + i * 6, by + 5.5, 3.5, 3.5);
+      }
+      this.text(alive ? 'SYS.LOG' : 'ERR.EOF', bx + bw - 6, by + hh / 2 + 0.5, {
+        size: 8.5, family: FONT_MONO, weight: 600, align: 'right', color: alive ? lw.light : '#8e98a4',
+      });
+      return;
+    }
+
+    // classic (ivory): neat rounded-oval, thin border, refined curved beak tail.
+    const fill = alive ? '#fffdf6' : deadFill;
+    const rim = alive ? lw.color : '#8a909a';
+    const r = Math.min(bh * 0.48, 22);
+    const t = this.lwTailBasis(g, 6);
+    const cx0 = g.ax + (t.tipX - g.ax) * 0.5 + t.tx * 5;
+    const cy0 = g.ay + (t.tipY - g.ay) * 0.5 + t.ty * 5;
+    const traceTail = (ox, oy) => {
+      ctx.beginPath();
+      ctx.moveTo(t.p0x + ox, t.p0y + oy);
+      ctx.quadraticCurveTo(cx0 - t.tx * 1.5 + ox, cy0 - t.ty * 1.5 + oy, t.tipX + ox, t.tipY + oy);
+      ctx.quadraticCurveTo(cx0 + t.tx * 4.5 + ox, cy0 + t.ty * 4.5 + oy, t.p1x + ox, t.p1y + oy);
+      ctx.closePath();
+    };
+    ctx.lineJoin = 'round';
+    ctx.fillStyle = 'rgba(22,23,27,0.35)';
+    this.lwRoundRectPath(bx + 2, by + 2.5, bw, bh, r); ctx.fill();
+    traceTail(2, 2.5); ctx.fill();
+    ctx.strokeStyle = ink; ctx.lineWidth = 3.2;
+    this.lwRoundRectPath(bx, by, bw, bh, r); ctx.stroke();
+    traceTail(0, 0); ctx.stroke();
+    ctx.fillStyle = rim;
+    this.lwRoundRectPath(bx, by, bw, bh, r); ctx.fill();
+    traceTail(0, 0); ctx.fill();
+    ctx.fillStyle = fill;
+    this.lwRoundRectPath(bx + 2.2, by + 2.2, bw - 4.4, bh - 4.4, Math.max(2, r - 2)); ctx.fill();
+    traceTail(0, 0); ctx.fill();
+    ctx.strokeStyle = dark; ctx.lineWidth = 0.9;
+    this.lwRoundRectPath(bx + 4, by + 4, bw - 8, bh - 8, Math.max(2, r - 4)); ctx.stroke();
+  }
+
+  // Perimeter-walked starburst so every edge and corner has crisp jagged spikes.
+  lwShoutPoints(g) {
+    const { bx, by, bw, bh } = g;
+    const pts = [];
+    const addSide = (x0, y0, x1, y1, nx, ny, count, seed) => {
+      for (let i = 0; i < count; i++) {
+        const u0 = i / count, u1 = (i + 0.5) / count;
+        const corner = i === 0 ? 3.5 : 0;
+        const vIn = -1.5;
+        pts.push([x0 + (x1 - x0) * u0 + nx * (vIn + corner), y0 + (y1 - y0) * u0 + ny * (vIn + corner)]);
+        const spike = 7.5 + 3.5 * (0.5 + 0.5 * Math.sin((seed + i) * 2.7 + 0.5));
+        pts.push([x0 + (x1 - x0) * u1 + nx * spike, y0 + (y1 - y0) * u1 + ny * spike]);
+      }
+    };
+    const nx = Math.max(4, Math.round(bw / 36));
+    const ny = Math.max(2, Math.round(bh / 22));
+    // Corner starburst spikes + jagged sides.
+    const xL = bx - 2, xR = bx + bw + 2, yT = by - 1, yB = by + bh + 1;
+    pts.push([xL - 9, yT - 8]);
+    addSide(xL, yT, xR, yT, 0, -1, nx, 1);
+    pts.push([xR + 9, yT - 8]);
+    addSide(xR, yT, xR, yB, 1, 0, ny, 20);
+    pts.push([xR + 9, yB + 8]);
+    addSide(xR, yB, xL, yB, 0, 1, nx, 40);
+    pts.push([xL - 9, yB + 8]);
+    addSide(xL, yB, xL, yT, -1, 0, ny, 60);
+    return pts;
+  }
+
+  lwShakyPoints(g) {
+    const { bx, by, bw, bh, step } = g;
+    const pts = [];
+    const addEdge = (x0, y0, x1, y1, nx, ny, idx0) => {
+      const steps = Math.max(3, Math.round(Math.hypot(x1 - x0, y1 - y0) / 11));
+      for (let i = 0; i < steps; i++) {
+        const u = i / steps;
+        const jn = (this.lwHash(idx0 + i * 2, step) - 0.5) * 5.6;
+        const jt = (this.lwHash(idx0 + i * 2 + 1, step) - 0.5) * 2;
+        pts.push([x0 + (x1 - x0) * u + nx * jn - ny * jt, y0 + (y1 - y0) * u + ny * jn + nx * jt]);
+      }
+    };
+    addEdge(bx, by, bx + bw, by, 0, -1, 10);
+    addEdge(bx + bw, by, bx + bw, by + bh, 1, 0, 60);
+    addEdge(bx + bw, by + bh, bx, by + bh, 0, 1, 110);
+    addEdge(bx, by + bh, bx, by, -1, 0, 160);
+    return pts;
+  }
+
+  lwCloudPuffs(g) {
+    const { bx, by, bw, bh } = g;
+    const puffs = [];
+    const nx = Math.max(3, Math.round(bw / 44));
+    for (let i = 0; i < nx; i++) {
+      const u = (i + 0.5) / nx;
+      const dome = 1 - Math.abs(u - 0.5) * 0.45;
+      puffs.push([bx + u * bw, by + 3, 13.5 + dome * 4.5]);
+      puffs.push([bx + u * bw, by + bh - 3, 12.5 + dome * 3.5]);
+    }
+    const ny = Math.max(1, Math.round(bh / 26));
+    for (let i = 0; i < ny; i++) {
+      const u = (i + 0.5) / ny;
+      puffs.push([bx + 3, by + u * bh, 13.5 + (i % 2) * 2]);
+      puffs.push([bx + bw - 3, by + u * bh, 13.5 + ((i + 1) % 2) * 2]);
+    }
+    return puffs;
+  }
+
+  lwScallops(g) {
+    const { bx, by, bw, bh } = g;
+    const sc = [];
+    const nx = Math.max(5, Math.round(bw / 16));
+    for (let i = 0; i <= nx; i++) {
+      const u = i / nx;
+      const r = i === 0 || i === nx ? 8.2 : 7.6;
+      sc.push([bx + u * bw, by + 1, r]);
+      sc.push([bx + u * bw, by + bh - 1, r]);
+    }
+    const ny = Math.max(2, Math.round(bh / 14));
+    for (let i = 1; i < ny; i++) {
+      const u = i / ny;
+      sc.push([bx + 1, by + u * bh, 7.6]);
+      sc.push([bx + bw - 1, by + u * bh, 7.6]);
+    }
+    return sc;
+  }
+
+  lwDrawText(lw, key, wrap, g) {
+    const { ctx } = this;
+    const { bx, by, bw, spec, padL, lineH, alive } = g;
+    const leftAligned = key === 'terminal' || key === 'flat';
+    const textColor = key === 'terminal'
+      ? (alive ? lw.light : '#8e98a4')
+      : !alive
+        ? '#494f59'
+        : key === 'soft'
+          ? '#1a321e'
+          : key === 'fancy'
+            ? '#2c1122'
+            : PALETTE.ink;
+
+    const topY = by + spec.headH + spec.padY + lineH / 2 + 0.5;
+    let curX = bx + padL, curY = topY;
+
+    wrap.lines.forEach((line, i) => {
+      const y = topY + i * lineH;
+      const visN = Math.max(0, Math.min(line.text.length, lw.shown - line.start));
+      const vis = line.text.slice(0, visN);
+      const x = leftAligned ? bx + padL + (i === 0 ? wrap.prefixW : 0) : bx + bw / 2 - line.width / 2;
+
+      if (key === 'terminal' && i === 0) {
+        this.text(wrap.prefix, bx + padL, y, {
+          size: spec.size, family: spec.family, weight: spec.weight, color: alive ? lw.color : '#697380',
+        });
+      }
+      if (vis) {
+        this.text(vis, x, y, {
+          size: spec.size, family: spec.family, weight: spec.weight, color: textColor, spacing: spec.spacing,
+        });
+      }
+      // Track cursor position at the active typing head for terminal style.
+      if (key === 'terminal' && (i === 0 || lw.shown > line.start)) {
+        this.setFont(spec.size, spec.family, spec.weight);
+        curX = x + ctx.measureText(vis).width + 2;
+        curY = y;
+      }
+    });
+
+    if (key === 'terminal' && alive && lw.shown < (lw.text || '').length && (lw.age % 0.36) < 0.27) {
+      ctx.fillStyle = lw.color;
+      ctx.fillRect(curX, curY - spec.size * 0.44, 9, spec.size * 0.88);
+    }
+  }
+
+  // Deterministic edge-hugging cracks + tiny debris specks when the racer dies.
+  lwDrawCracks(lw, key, g) {
+    const { ctx } = this;
+    const { bx, by, bw, bh } = g;
+    const seed = (lw.id || 'x').split('').reduce((s, c) => s + c.charCodeAt(0), 0);
+    const pad = key === 'soft' ? 7 : key === 'fancy' ? 5 : key === 'shout' ? 4 : 0;
+    ctx.strokeStyle = key === 'terminal' ? '#7b8796' : PALETTE.ink;
+    ctx.lineWidth = 1.4;
+    ctx.lineJoin = 'miter';
+    ctx.beginPath();
+    // Upper-right edge crack staying clear of central text (and terminal's ERR.EOF tag).
+    const x0 = key === 'terminal' ? bx + bw * 0.56 : bx + bw - 14 - (seed % 5) * 3;
+    const y0 = by - pad;
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x0 - 3, y0 + 5 + pad * 0.5);
+    ctx.lineTo(x0 + 2, y0 + 9 + pad * 0.5);
+    ctx.lineTo(x0 - 2, y0 + 13 + pad * 0.5);
+    ctx.moveTo(x0 - 3, y0 + 5 + pad * 0.5);
+    ctx.lineTo(x0 - 9, y0 + 7 + pad * 0.5);
+    // Lower-left edge crack staying clear of central text.
+    const x1 = bx + 14 + (seed % 4) * 3;
+    const y1 = by + bh + pad;
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x1 + 3.5, y1 - 4.5 - pad * 0.5);
+    ctx.lineTo(x1, y1 - 9 - pad * 0.5);
+    ctx.lineTo(x1 + 5, y1 - 12 - pad * 0.5);
+    ctx.stroke();
+    // Small falling square debris specks near the severed tail (not on terminal/cloud).
+    if (key !== 'terminal' && key !== 'soft') {
+      ctx.fillStyle = PALETTE.ink;
+      const dir = g.side === 'bottom' ? -1 : 1;
+      ctx.fillRect(g.ax + 6, g.ay + dir * 7, 3, 3);
+      ctx.fillRect(g.ax - 8, g.ay + dir * 10, 2.5, 2.5);
+    }
+  }
+
+  // Tiny persona face drawn on the living victim square, scaled by lw.size.
+  lwDrawFace(lw, key) {
+    const { ctx } = this;
+    const u = lw.size / 36;
+    const ink = PALETTE.ink;
+    const white = '#fffdf6';
+    ctx.save();
+    ctx.translate(lw.x, lw.y);
+    ctx.scale(u, u);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (key === 'shout') {
+      // Angry red: white eyes under sharp V-brows, gritting shouting mouth.
+      ctx.fillStyle = white;
+      ctx.fillRect(-10.5, -5.5, 7, 5); ctx.fillRect(3.5, -5.5, 7, 5);
+      ctx.fillStyle = ink;
+      ctx.fillRect(-7.5, -4, 2.8, 3); ctx.fillRect(4.7, -4, 2.8, 3);
+      ctx.strokeStyle = ink; ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(-11.5, -8); ctx.lineTo(-2.5, -3.5);
+      ctx.moveTo(11.5, -8); ctx.lineTo(2.5, -3.5);
+      ctx.stroke();
+      ctx.fillStyle = ink;
+      ctx.fillRect(-8.5, 3, 17, 8.5);
+      ctx.fillStyle = white;
+      ctx.fillRect(-6.5, 4.3, 13, 2.4);
+    } else if (key === 'flat') {
+      // Bored blue: half-lidded flat eyes and deadpan straight mouth.
+      ctx.fillStyle = white;
+      ctx.fillRect(-10, -5, 6.5, 4.5); ctx.fillRect(3.5, -5, 6.5, 4.5);
+      ctx.fillStyle = ink;
+      ctx.fillRect(-6.5, -3.5, 2.5, 2.5); ctx.fillRect(7, -3.5, 2.5, 2.5);
+      ctx.strokeStyle = ink; ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-11, -5.2); ctx.lineTo(-2.5, -5.2);
+      ctx.moveTo(2.5, -5.2); ctx.lineTo(11, -5.2);
+      ctx.moveTo(-6.5, 6.5); ctx.lineTo(6.5, 6.5);
+      ctx.stroke();
+    } else if (key === 'shaky') {
+      // Terrified yellow: huge wide eyes with tiny jittering pupils, wavy panic mouth.
+      const st = Math.floor(lw.age * 16);
+      const jx = (this.lwHash(3, st) - 0.5) * 1.4, jy = (this.lwHash(4, st) - 0.5) * 1.4;
+      for (const sx of [-6.8, 6.8]) {
+        ctx.fillStyle = white; ctx.strokeStyle = ink; ctx.lineWidth = 1.8;
+        ctx.beginPath(); ctx.arc(sx, -4.5, 4.8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = ink;
+        ctx.beginPath(); ctx.arc(sx + jx, -4.5 + jy, 1.5, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = ink;
+      ctx.beginPath(); ctx.ellipse(0, 7.2, 5.2, 4.2, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = white; ctx.lineWidth = 1.3;
+      ctx.beginPath(); ctx.moveTo(-3.2, 6.8); ctx.lineTo(0, 5.5); ctx.lineTo(3.2, 6.8); ctx.stroke();
+    } else if (key === 'soft') {
+      // Zen green: happy closed curved eyes and relaxed smile.
+      ctx.strokeStyle = ink; ctx.lineWidth = 2.3;
+      ctx.beginPath();
+      ctx.arc(-6.5, -2.5, 4, Math.PI * 1.12, Math.PI * 1.88);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(6.5, -2.5, 4, Math.PI * 1.12, Math.PI * 1.88);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 2.5, 7, Math.PI * 0.16, Math.PI * 0.84);
+      ctx.stroke();
+    } else if (key === 'loud') {
+      // Shouting orange: hype wide eyes, raised brows, big open D-mouth.
+      ctx.strokeStyle = ink; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-10.5, -10.5); ctx.lineTo(-4, -12);
+      ctx.moveTo(10.5, -10.5); ctx.lineTo(4, -12);
+      ctx.stroke();
+      for (const sx of [-6.5, 6.5]) {
+        ctx.fillStyle = white; ctx.strokeStyle = ink; ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.ellipse(sx, -4.5, 3.8, 4.4, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = ink;
+        ctx.beginPath(); ctx.arc(sx, -4, 1.8, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.moveTo(-8, 2.5); ctx.lineTo(8, 2.5);
+      ctx.arc(0, 2.5, 8, 0, Math.PI);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = white;
+      ctx.fillRect(-5.5, 3.6, 11, 2.2);
+    } else if (key === 'fancy') {
+      // Swooning pink: dramatic upturned brows, glistening eyes with winged lashes, gasped o-mouth.
+      ctx.strokeStyle = ink; ctx.lineWidth = 1.7;
+      ctx.beginPath();
+      ctx.moveTo(-10.5, -9); ctx.lineTo(-4, -11.2);
+      ctx.moveTo(10.5, -9); ctx.lineTo(4, -11.2);
+      ctx.stroke();
+      for (const side of [-1, 1]) {
+        const sx = side * 6.5;
+        ctx.fillStyle = ink;
+        ctx.beginPath(); ctx.arc(sx, -4.2, 3.3, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = white;
+        ctx.beginPath(); ctx.arc(sx - side * 1, -5.2, 1.3, 0, Math.PI * 2); ctx.fill();
+        // Dainty winged lashes on outer corner.
+        ctx.strokeStyle = ink; ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(sx + side * 2.8, -5.2); ctx.lineTo(sx + side * 5.8, -7.2);
+        ctx.moveTo(sx + side * 3, -3.5); ctx.lineTo(sx + side * 5.6, -4.2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = ink;
+      ctx.beginPath(); ctx.ellipse(0, 6.8, 3.2, 4, 0, 0, Math.PI * 2); ctx.fill();
+    } else if (key === 'terminal') {
+      // Nerd teal: thick square glasses, white lens glints, analytical flat mouth.
+      ctx.fillStyle = '#d8fff4'; ctx.strokeStyle = ink; ctx.lineWidth = 2.2;
+      ctx.fillRect(-12.5, -8.5, 10, 8.5); ctx.strokeRect(-12.5, -8.5, 10, 8.5);
+      ctx.fillRect(2.5, -8.5, 10, 8.5); ctx.strokeRect(2.5, -8.5, 10, 8.5);
+      ctx.beginPath(); ctx.moveTo(-2.5, -5); ctx.lineTo(2.5, -5); ctx.stroke();
+      ctx.fillStyle = ink;
+      ctx.fillRect(-8.8, -5.5, 2.8, 3); ctx.fillRect(6.2, -5.5, 2.8, 3);
+      ctx.strokeStyle = white; ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(-10.5, -6.5); ctx.lineTo(-8.5, -6.5);
+      ctx.moveTo(4.5, -6.5); ctx.lineTo(6.5, -6.5);
+      ctx.stroke();
+      ctx.strokeStyle = ink; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(-4.5, 7.2); ctx.lineTo(4.5, 5.8); ctx.stroke();
+    } else {
+      // Classic ivory: calm left eye, monocle + chain on right eye, handlebar moustache.
+      ctx.fillStyle = ink;
+      ctx.beginPath(); ctx.arc(-6.5, -4.5, 2.2, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(6.5, -4.5, 2.1, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = ink; ctx.lineWidth = 1.7;
+      ctx.beginPath(); ctx.moveTo(-9.5, -9); ctx.lineTo(-3.5, -10.2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(6.5, -4.5, 5, 0, Math.PI * 2); ctx.stroke();
+      // Delicate monocle chain down-right.
+      ctx.lineWidth = 1.1;
+      ctx.beginPath(); ctx.moveTo(11.3, -3); ctx.quadraticCurveTo(13.5, 4, 12, 11); ctx.stroke();
+      // Handlebar moustache.
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.moveTo(0, 3.5);
+      ctx.quadraticCurveTo(-5, 1.5, -11, 5.5);
+      ctx.quadraticCurveTo(-6, 9, 0, 6.2);
+      ctx.quadraticCurveTo(6, 9, 11, 5.5);
+      ctx.quadraticCurveTo(5, 1.5, 0, 3.5);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
   }
 
   // Minimal ending: dim the scene, keep the final state visible, centred text.
