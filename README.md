@@ -321,8 +321,12 @@ an app. Everything on the canvas has a gameplay job:
 - **Racers**: 12 px flat squares with a thin dark border and a short tapering
   translucent trail (drawn under the walls).
 - **Purple**: dark purple on the 4 px tile grid with a lighter edge. In Alive,
-  the eyes watch from under the stalls, then follow the last racer. They narrow
-  as the edge thickens. A rising note and the `SURGE` meter warn of the lunge
+  the eyes watch from under the stalls, then follow the last racer. They glide
+  on a critically damped spring (about 0.45 s to settle, no overshoot), stay put
+  unless a much better spot opens up, and blink across jumps longer than 40 px
+  instead of teleporting. Lids, brows and pupils ease separately, in race time,
+  so pause, slow motion and export look the same. They narrow as the edge
+  thickens. A rising note and the `SURGE` meter warn of the lunge
   even when the front is off screen. No glow, gradients or fog.
 - **Blocks**: colour barriers are solid blocks with a dark outline and simple
   brick joints. Grey final blocks are blue-grey and show damage through cracks, chipped

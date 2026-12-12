@@ -41,6 +41,18 @@ const TRAIL_LEN = 8;
 const ease = (t) => 1 - (1 - t) * (1 - t); // quick ease-out, no overshoot
 const clamp01 = (t) => (t < 0 ? 0 : t > 1 ? 1 : t);
 
+// Purple eye motion (seconds of race time, px). near: moves shorter than this
+// always follow the best spot; jump: moves longer than this blink instead of
+// sliding; omega: spring stiffness (~0.45 s to settle).
+const EYES = { near: 24, jump: 40, close: 0.08, open: 0.14, omega: 10 };
+
+// Exact critically damped spring step: stable for any dt, never overshoots.
+function spring(x, v, target, omega, dt) {
+  const d = x - target, e = Math.exp(-omega * dt), k = (v + omega * d) * dt;
+  return [target + (d + k) * e, (v - omega * k) * e];
+}
+const approach = (v, target, rate, dt) => target + (v - target) * Math.exp(-rate * dt);
+
 function makeCanvas(w, h) {
   if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(w, h);
   const c = document.createElement('canvas'); c.width = w; c.height = h; return c;
@@ -55,10 +67,12 @@ export class Renderer {
     this.level = null;
     this.trails = CONTESTANTS.map(() => ({ xs: new Float32Array(TRAIL_LEN), ys: new Float32Array(TRAIL_LEN), n: 0, head: 0 }));
     this.voidPattern = null;
+    this.eyes = null;         // smoothed eye state of the purple (presentation only)
   }
 
   setLevel(level) {
     this.level = level;
+    this.eyes = null;
     this.buildStatic(level);
     this.resetTrails();
   }
@@ -177,7 +191,7 @@ export class Renderer {
     ctx.setTransform(z, 0, 0, z, (-cam.x * cam.zoom + cam.shakeX) * S, (-cam.y * cam.zoom + cam.shakeY) * S);
     const a = frame.alpha ?? 1;
     const m = 8 + cam.shakeAmp * 2;   // margin (world px) so shake never exposes an edge
-    this.drawScene(sim, view, a, { x0: cam.x - m, y0: cam.y - m, x1: cam.x + VIEW_W / cam.zoom + m, y1: cam.y + VIEW_H / cam.zoom + m }, frame.updateTrails !== false, frame.clock || 0);
+    this.drawScene(sim, view, a, { x0: cam.x - m, y0: cam.y - m, x1: cam.x + VIEW_W / cam.zoom + m, y1: cam.y + VIEW_H / cam.zoom + m }, frame.updateTrails !== false, frame.clock || 0, true);
     if (frame.particles && view.particles) frame.particles.draw(ctx);
     if (view.debug && sim) this.drawDebugWorld(sim, a);
 
@@ -189,12 +203,13 @@ export class Renderer {
   // World pass shared by the main view and the inset camera. The caller sets the
   // transform; `vis` is the visible window in world px: only shapes and purple
   // tiles inside it are drawn.
-  drawScene(sim, view, a, vis, updateTrails, clock) {
+  // `main` is false for the inset camera: it shows the eyes but never moves them.
+  drawScene(sim, view, a, vis, updateTrails, clock, main = false) {
     const { ctx } = this;
     const level = this.level;
     this.drawFloor(vis);
     if (sim) {
-      this.drawDanger(sim, vis);
+      this.drawDanger(sim, vis, main);
       if (view.trails) this.drawTrails(sim, a, updateTrails);
     }
     this.drawWalls(vis);
@@ -238,21 +253,24 @@ export class Renderer {
 
   // Stepped purple. In a tell the shaded floor and the solid line show exactly
   // how far the lunge will go (the committed endpoint, not a hitbox).
-  drawDanger(sim, vis) {
+  drawDanger(sim, vis, main) {
     const dz = sim.danger, d = dz.dist;
     const { ctx } = this;
     const stalls = sim.stallRect;
-    if (dz.alive && stalls && vis.y1 > stalls.y + stalls.h) {
+    let lair = null;
+    if (dz.alive && stalls) {
       // Let the viewer meet the pursuer before the start delay expires.
       const x = Math.round((stalls.x + stalls.w / 2) / TILE) * TILE;
       const y = Math.ceil((stalls.y + stalls.h + 8) / TILE) * TILE;
-      ctx.fillStyle = PALETTE.purple;
-      ctx.fillRect(x - stalls.w / 2, y, stalls.w, 24);
-      ctx.fillRect(x - stalls.w / 2 + 8, y + 24, stalls.w - 16, 4);
-      ctx.fillRect(x - 24, y + 28, 48, 4);
-      if (d < 32) this.drawEyes(x, y + 12, dz);
+      if (vis.y1 > stalls.y + stalls.h) {
+        ctx.fillStyle = PALETTE.purple;
+        ctx.fillRect(x - stalls.w / 2, y, stalls.w, 24);
+        ctx.fillRect(x - stalls.w / 2 + 8, y + 24, stalls.w - 16, 4);
+        ctx.fillRect(x - 24, y + 28, 48, 4);
+      }
+      if (d < 32) lair = { x, y: y + 12 };
     }
-    if (d <= 0) return;
+    if (d <= 0) { this.eyesFrame(sim, main, lair); return; }
     const f = this.level.field;
     const cols = f.cols;
     const viewTop = Math.max(0, Math.floor(vis.y0 / TILE) - 1);
@@ -299,40 +317,97 @@ export class Renderer {
       ctx.fillStyle = PALETTE.purpleCrest;
       drawRuns(d - 6, d);
     }
-    if (!dz.target || d < 32) return;
+    if (!main) { this.eyesFrame(sim, false, null); return; }
+    if (!dz.target || d < 32) { this.eyesFrame(sim, true, lair); return; }
 
     // Find room for both eyes in the visible front, clear of walls and bricks.
+    // The current spot is kept unless it goes invalid or a clearly better spot
+    // turns up far away, so the eyes never flicker between two similar places.
     const { target } = dz;
-    let best = Infinity, ex, ey;
+    const st = this.eyes;
+    let best = Infinity, ex, ey, cur = Infinity;
     for (let ty = viewTop; ty < viewBot; ty++) for (let tx = colL; tx < colR; tx++) {
       const i = ty * cols + tx, depth = d - f.danger[i];
       if (depth < 20 || depth > 56 || !f.free[i]) continue;
       const x = tx * TILE + 2, y = ty * TILE;
       const cost = (x - target.x) ** 2 + (y - target.y) ** 2 + 8 * (depth - 36) ** 2;
-      if (cost >= best || !f.free[i - cols * 2 - 3] || !f.free[i - cols * 2 + 3] ||
+      const isCur = st && st.ax === x && st.ay === y;
+      if ((cost >= best && !isCur) || !f.free[i - cols * 2 - 3] || !f.free[i - cols * 2 + 3] ||
           !f.free[i + cols - 3] || !f.free[i + cols + 3]) continue;
       // A bend can put a corner of the face ahead of the solid front.
       if (f.danger[i - cols * 2 - 4] >= d - 4 || f.danger[i - cols * 2 + 4] >= d - 4 ||
           f.danger[i + cols - 4] >= d - 4 || f.danger[i + cols + 4] >= d - 4) continue;
       if (sim.barriers.some((b) => b.alive && x + 20 > b.x && x - 20 < b.x + b.w && y + 12 > b.y && y - 12 < b.y + b.h)) continue;
-      best = cost; ex = x; ey = y;
+      if (isCur) cur = cost;
+      if (cost < best) { best = cost; ex = x; ey = y; }
     }
-    if (best < Infinity) this.drawEyes(ex, ey, dz);
+    let spot = best < Infinity ? { x: ex, y: ey } : null;
+    if (spot && cur < Infinity && Math.hypot(ex - st.ax, ey - st.ay) > EYES.near && best > cur * 0.6) {
+      spot = { x: st.ax, y: st.ay };
+    }
+    this.eyesFrame(sim, true, spot);
   }
 
-  drawEyes(x, y, dz) {
+  // Eye motion, in race time so pause, slow motion and export all agree:
+  // - short moves glide on a critically damped spring (no snap, no overshoot);
+  // - a long jump (another branch of the front, through a wall) is a blink:
+  //   the lids close, the eyes move while shut, then open at the new spot;
+  // - lids, squint and pupils each ease on their own, the pupils a bit faster,
+  //   so the look settles a beat after the head arrives.
+  eyesFrame(sim, main, spot) {
+    const dz = sim.danger;
+    let st = this.eyes;
+    if (main) {
+      if (!st || st.sim !== sim || sim.time < st.t) {
+        if (!spot) { this.eyes = null; return; }
+        st = this.eyes = { sim, t: sim.time, x: spot.x, y: spot.y, vx: 0, vy: 0, ax: spot.x, ay: spot.y,
+          open: 1, squint: 0, brow: 1, px: 0, py: 0, jump: false };
+      }
+      const dt = Math.min(0.25, sim.time - st.t);
+      st.t = sim.time;
+      if (spot) {
+        st.ax = spot.x; st.ay = spot.y;
+        // Already shut (no spot was in view): reopen where the front is now.
+        if (st.open <= 0) { st.x = spot.x; st.y = spot.y; st.vx = 0; st.vy = 0; st.jump = false; }
+        else if (Math.hypot(spot.x - st.x, spot.y - st.y) > EYES.jump) st.jump = true;
+      }
+      // Lids: shut for a jump or when there is no spot in view, open otherwise.
+      const shut = !spot || st.jump;
+      st.open = shut ? Math.max(0, st.open - dt / EYES.close) : Math.min(1, st.open + dt / EYES.open);
+      if (st.jump && st.open <= 0) { st.x = st.ax; st.y = st.ay; st.vx = 0; st.vy = 0; st.jump = false; }
+      else if (!st.jump && spot) {
+        [st.x, st.vx] = spring(st.x, st.vx, spot.x, EYES.omega, dt);
+        [st.y, st.vy] = spring(st.y, st.vy, spot.y, EYES.omega, dt);
+      }
+      const narrow = dz.phase === 'tell' || dz.phase === 'recover';
+      st.squint = approach(st.squint, narrow ? 1 : 0, 18, dt);
+      st.brow = approach(st.brow, dz.phase === 'recover' ? 0 : 1, 14, dt);
+      const tgt = dz.target;
+      let nx = 0, ny = 0;
+      if (tgt) { const dx = tgt.x - st.x, dy = tgt.y - st.y, l = Math.hypot(dx, dy) || 1; nx = dx / l; ny = dy / l; }
+      st.px = approach(st.px, nx, 12, dt);
+      st.py = approach(st.py, ny, 12, dt);
+    }
+    if (st && st.sim === sim && st.open > 0) this.drawEyes(st);
+  }
+
+  drawEyes(st) {
     const { ctx } = this;
-    const dx = (dz.target?.x ?? x) - x, dy = (dz.target?.y ?? y) - y;
-    const aim = Math.abs(dx) > Math.abs(dy) * 0.4 ? Math.sign(dx) : 0;
-    const narrow = dz.phase === 'tell' || dz.phase === 'recover';
+    const open = 1 - (1 - st.open) * (1 - st.open);    // ease-out: lids snap shut, open softly
+    const h = (12 - 4 * st.squint) * open;
+    if (h < 0.5) return;
+    const yc = st.y + 2;
     for (const side of [-1, 1]) {
-      const cx = x + side * 10;
+      const cx = st.x + side * 10;
       ctx.fillStyle = PALETTE.wall;
-      ctx.fillRect(cx - 8, y - 4, 16, narrow ? 8 : 12);
-      if (dz.phase !== 'recover') ctx.fillRect(cx - 4 + side * 4, y - 8, 8, 4);
+      ctx.fillRect(cx - 8, yc - h / 2, 16, h);
+      if (st.brow > 0.05) ctx.fillRect(cx - 4 + side * 4, yc - 10, 8, 4 * st.brow);
       ctx.fillStyle = PALETTE.ink;
-      const pupilX = aim > 0 || (!aim && side < 0) ? cx : cx - 4;
-      ctx.fillRect(pupilX, dy < 0 ? y - 4 : y, 4, narrow ? 4 : 8);
+      // Pupils look at the target; with nothing to the side they converge a little.
+      const ph = Math.min(h, (8 - 4 * st.squint) * open);
+      const px = cx - 2 + 3 * st.px - side * (1 - Math.abs(st.px));
+      const py = Math.max(yc - h / 2, Math.min(yc + h / 2 - ph, yc - ph / 2 + 2 * st.py));
+      ctx.fillRect(px, py, 4, ph);
     }
   }
 
