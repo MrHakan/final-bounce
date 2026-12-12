@@ -4,7 +4,7 @@
 import { DT, VIEW_DEFAULTS, contestantById, resolveRaceConfig } from '../config/presets.js';
 import { Simulation } from './Simulation.js';
 import { personaById } from '../config/personas.js';
-import { planLastWords, tickSeconds, shotAt, babble } from './LastWords.js';
+import { planLastWords, lastOnly, tickSeconds, shotAt, babble } from './LastWords.js';
 import { generateLevel } from '../generation/LevelGenerator.js';
 import { Renderer } from '../rendering/Renderer.js';
 import { Camera } from '../rendering/Camera.js';
@@ -128,7 +128,9 @@ export class Game {
     this.seed = gen.level.seed;
     this.presetId = presetId;
     this.raceConfig = { ...gen.level.config };
-    this.moments = planLastWords(gen.result || new Simulation(this.level).runToEnd(), this.raceConfig.raceMode);
+    const result = gen.result || new Simulation(this.level).runToEnd();
+    const full = planLastWords(result, this.raceConfig.raceMode, this.level);
+    this.talkPlans = { full, last: full.map(lastOnly), off: [] };
     this.renderer.setLevel(this.level);
     this.camera.setWorld(this.level.width, this.level.height, courseBounds(this.level), this.level.config.mapLength !== 'standard');
     this.mode = 'live';
@@ -136,6 +138,8 @@ export class Game {
     this.bus.emit('level:generated', { seed: this.seed, gen });
     return gen;
   }
+
+  get moments() { return this.talkPlans?.[this.view.talk] ?? this.talkPlans?.full ?? []; }
 
   resetRace() {
     if (!this.level) return;
@@ -227,16 +231,16 @@ export class Game {
         const tick = this.sim.tick;
         // Latch the setting at the start, never cut into or out of a shot.
         if (this.moment && tick === this.moment.end) this.moment = this.shot = null;
-        if (!this.moment && this.view.lastWords) this.moment = this.moments.find((m) => m.start === tick);
+        if (!this.moment) this.moment = this.moments.find((m) => m.start === tick);
         if (this.sim.events.length) this.dispatch(this.sim.events);
-        this.tickDt = this.moment ? tickSeconds[tick - this.moment.start] : tick < this.finishUntil ? DT / SLOWMO.factor : DT;
+        this.tickDt = this.moment ? tickSeconds(this.moment)[tick - this.moment.start] : tick < this.finishUntil ? DT / SLOWMO.factor : DT;
         if (this.sim.ended) break;
       }
       if (steps >= this.maxStepsPerFrame) this.acc = 0; // never spiral
       if (this.moment && dt) {
-        const previous = this.shot?.age ?? -1;
+        const previous = this.shot;
         this.shot = shotAt(this.moment, this.sim.tick, this.acc);
-        babble(this.bus, this.moment, previous, this.shot.age);
+        babble(this.bus, this.moment, previous, this.shot);
       }
       this.updateIntensity(dt);
       if (this.sim.ended) { this.cardT = 0; this.setState(GameState.FINISHED); }
@@ -315,7 +319,7 @@ export class Game {
       case 'finish':
         if (e.place === 1) {
           // In Survivors, don't let frame rounding at the finish move a later shot.
-          const next = this.view.lastWords && this.moments.find((m) => m.start > e.tick);
+          const next = this.moments.find((m) => m.start > e.tick);
           if (!this.moment && next) {
             const end = e.tick + Math.round(SLOWMO.seconds * SLOWMO.factor / DT);
             if (end <= next.start) this.finishUntil = end;
@@ -343,18 +347,19 @@ export class Game {
 
   shotCamera() {
     if (!this.shot) return this.camera;
-    const { id, killer } = this.moment;
-    return this.camera.closeUp(this.subject(id), killer && this.subject(killer), this.moment, this.shot.focus);
+    const { id, killer, reply } = this.moment;
+    const speaker = reply && this.shot.pan > 0 ? this.subject(reply.id) : null;
+    return this.camera.closeUp(this.subject(id), killer && this.subject(killer), this.moment, this.shot.focus,
+      speaker, this.shot.pan);
   }
 
   presentation(camera = this.shotCamera()) {
     const pres = { intro: null, countdown: null, callouts: this.callouts, card: null };
     if (this.shot && this.shot.age >= 0 && this.shot.age < this.shot.dur) {
-      const { id, text } = this.moment;
-      const { age, dur, shown } = this.shot;
+      const { id, text, kind, age, dur, shown } = this.shot;
       const c = this.subject(id);
       const { name, color, light, dark } = contestantById(id);
-      pres.lastWords = { id, name, color, light, dark, persona: personaById(id), text, shown, age, dur,
+      pres.lastWords = { kind, id, name, color, light, dark, persona: personaById(id), text, shown, age, dur,
         ...camera.worldToScreen(c.x, c.y), size: c.size * camera.zoom, alive: c.alive };
       pres.callouts = [];
     }

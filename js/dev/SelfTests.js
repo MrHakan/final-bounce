@@ -13,6 +13,7 @@ import { RNG, randomSeedString, seedFromIndex } from '../core/RNG.js';
 import { buildQuery, parseQuery } from '../core/Share.js';
 import { LAYOUT, DT, CONTESTANTS, resolveRaceConfig } from '../config/presets.js';
 import { PERSONAS } from '../config/personas.js';
+import { LINES, PAIRS, RELATIONS } from '../config/dialogue.js';
 import { makeWall } from '../entities/Wall.js';
 import { makeBarrier } from '../entities/Barrier.js';
 import { recordingSupport } from '../recording/Recorder.js';
@@ -179,39 +180,61 @@ export const TESTS = [
     const s = (log) => log.map((e) => `${e.tick}:${e.type}:${e.actor || ''}:${e.target || ''}`).join('|');
     return (la.length > 0 && s(la) === s(lb)) || 'timelines differ';
   }],
-  ['Last words: short, distinct lines with valid placeholders', () => {
+  ['Last words: all dialogue is distinct, short and correctly cased after substitution', () => {
+    const seen = new Set();
     for (const { id } of CONTESTANTS) {
-      for (const pool of ['danger', 'blade']) {
-        const lines = PERSONAS[id].lines[pool];
-        if (new Set(lines).size < 8 || lines.length > 10) return `${id}: ${pool} pool size`;
-        for (const line of lines) {
-          const text = pool === 'blade' ? line.replace('{killer}', 'ORANGE') : line;
-          if (!text.trim() || text.length > 28 || /[{}]/.test(text)) return `${id}: ${line}`;
+      const p = PERSONAS[id];
+      if (p.lines) return 'duplicate dialogue source';
+      for (const { id: other } of CONTESTANTS) {
+        const pair = id !== other;
+        const pools = pair ? PAIRS[id][other] : LINES[id];
+        const min = pair ? { blade: 2, taunt: 2, react: 1 } : { danger: 16, blade: 12, taunt: 12, react: 12, close: 8 };
+        for (const [pool, n] of Object.entries(min)) {
+          if (pools[pool].length < n) return `${id}: ${pool} pool size`;
+          for (const line of pools[pool]) {
+            const token = !pair && { blade: '{killer}', taunt: '{victim}', react: '{victim}' }[pool];
+            const raw = token ? line.replaceAll(token, 'YELLOW') : line;
+            const expected = p.case === 'upper' ? raw.toUpperCase() : p.case === 'lower' ? raw.toLowerCase() : raw;
+            const key = line.toLowerCase().replace(/[^a-z0-9{}]/g, '');
+            if (!key || seen.has(key) || /[{}]/.test(raw) || expected.length > 28 ||
+                formatLine(p, line, 'yellow') !== expected) return `${id}: ${line}`;
+            seen.add(key);
+          }
         }
       }
     }
     return true;
   }],
-  ['Last words: case follows substitution, distinct seeded lines, smooth tick clock', () => {
-    const seen = new Set();
-    for (const { id } of CONTESTANTS) {
-      const p = PERSONAS[id];
-      for (const line of [...p.lines.danger, ...p.lines.blade]) {
-        const text = formatLine(p, line, 'yellow');
-        const raw = line.replace('{killer}', 'YELLOW');
-        const expected = p.case === 'upper' ? raw.toUpperCase() : p.case === 'lower' ? raw.toLowerCase() : raw;
-        if (text !== expected || seen.has(text)) return `case or duplicate: ${text}`;
-        seen.add(text);
-      }
+  ['Last words: seeded pair lines preferred for both sides of a blade exchange', () => {
+    const log = [{ type: 'kill', actor: 'red', target: 'blue', tick: 360 }];
+    const pick = (seed) => planLastWords({ seed, endTick: 600, log }, 'first')[0];
+    let blade = 0, taunt = 0;
+    for (let i = 0; i < 120; i++) {
+      const m = pick(`LINES${i}`);
+      if (m.reply?.id !== 'red' || JSON.stringify(m) !== JSON.stringify(pick(`LINES${i}`))) return 'missing or unseeded reply';
+      if (PAIRS.blue.red.blade.includes(m.text)) blade++;
+      if (PAIRS.red.blue.taunt.includes(m.reply.text)) taunt++;
     }
-    const log = [{ type: 'kill', actor: 'yellow', target: 'blue', tick: 360 }];
-    const pick = (seed) => planLastWords({ seed, endTick: 600, log }, 'first')[0].text;
-    const seeds = Array.from({ length: 16 }, (_, i) => `LINES${i}`);
-    if (new Set(seeds.map(pick)).size < 2 || seeds.some((s) => pick(s) !== pick(s))) return 'unseeded lines';
-    let speed = 1;
-    for (const seconds of [...tickSeconds, DT]) {
-      if (Math.abs(DT / seconds - speed) > 0.1) return 'speed jump';
-      speed = DT / seconds;
+    return [blade, taunt].every((n) => n > 60 && n < 105) || `${blade} blade, ${taunt} taunt`;
+  }],
+  ['Last words: no reply near another death, within the cooldown or without a full tail', () => {
+    const log = [{ type: 'kill', tick: 360, actor: 'green', target: 'yellow' }];
+    const plan = (endTick, gap) => planLastWords({ seed: 'GAP', endTick, log: gap ? log.concat({
+      type: 'kill', tick: 360 + gap, actor: 'red', target: 'blue',
+    }) : log }, 'first');
+    if (plan(400)[0].reply || plan(1500, 299)[0].reply || plan(1500, 330)[0].reply) return 'crowded reply';
+    const short = plan(1500, 719), long = plan(1500, 720);
+    return !!(short[0].reply && !short[1].reply && long[0].reply && long[1].reply) || '6 s cooldown';
+  }],
+  ['Last words: smooth tick clock', () => {
+    for (const reply of [false, true]) {
+      let speed = 1, extra = 0;
+      for (const seconds of [...tickSeconds({ reply }), DT]) {
+        if (Math.abs(DT / seconds - speed) > 0.1) return 'speed jump';
+        speed = DT / seconds;
+        extra += seconds - DT;
+      }
+      if (Math.abs(extra - 5 / 3) > 1e-8) return `time budget: ${extra}`;
     }
     return true;
   }],
@@ -232,15 +255,15 @@ export const TESTS = [
   }],
   ['Last words: same race, readable bubbles and babble at 30, 59.94 and 144 fps', () => {
     const game = new Game({ getContext: () => null }, new EventBus());
-    const gen = game.generate('LW7', resolveRaceConfig('short'));
-    if (!game.view.lastWords) return 'disabled by default';
+    const gen = game.generate('LW363', resolveRaceConfig('short'));
+    if (game.view.talk !== 'full') return 'Full is not the default';
     const voices = [];
     bindSoundEvents(game.bus, (name, params) => {
       if (name === 'babble') voices.push(params);
     });
     let reference, normal;
-    for (const fps of [60, 30, 59.94, 144, 60]) {
-      game.view.lastWords = normal !== undefined;
+    for (const [talk, fps] of [['off', 60], ['last', 60], ['full', 30], ['full', 59.94], ['full', 144], ['full', 60]]) {
+      game.view.talk = talk;
       game.restart();
       voices.length = 0;
       const seen = new Map();
@@ -248,13 +271,20 @@ export const TESTS = [
         game.update(1 / fps);
         const { pres, camera } = game.frameArgs();
         const lw = pres.lastWords;
+        if (game.moment && pres.callouts.length) return 'stacked callout';
         if (!lw) continue;
-        if (!seen.has(lw.id)) {
-          if (!lw.alive || lw.shown >= lw.text.length) return 'no type-in before death';
-          seen.set(lw.id, { open: game.goT - lw.age });
+        const key = `${game.moment.tick}/${lw.kind}`;
+        if (!seen.has(key)) {
+          if (!lw.alive || lw.shown >= lw.text.length) return 'missing type-in';
+          const open = game.goT - lw.age;
+          if (lw.kind === 'reply') {
+            const last = seen.get(`${game.moment.tick}/last`);
+            if (!last?.dead || Math.abs(open - last.close - 0.12) > 1e-6 || lw.dur > 1.2) return 'reply timing';
+          }
+          seen.set(key, { open, close: open + lw.dur, id: lw.id, kind: lw.kind });
         }
-        const s = seen.get(lw.id);
-        if (pres.callouts.length || camera.zoom <= 2.4 || lw.x < 60 || lw.x > 480) return 'clutter or missed zoom';
+        const s = seen.get(key);
+        if (camera.zoom <= 2.4 || !camera.visible(game.subject(lw.id), lw.size / 2)) return 'missed zoom';
         if (lw.shown === lw.text.length) s.full ??= f;
         if (!lw.alive) {
           s.dead ??= f;
@@ -262,19 +292,28 @@ export const TESTS = [
         }
       }
       if (JSON.stringify(game.sim.result()) !== JSON.stringify(gen.result)) return `race changed at ${fps}`;
-      if (!game.view.lastWords) {
+      if (talk === 'off') {
         if (seen.size || voices.length) return 'off still plays';
         normal = game.goT;
         continue;
       }
       const extra = game.goT - normal;
       if (extra < 3 || extra > 10 / 3 + 2 / fps) return `extra time ${extra}`;
-      if ([...seen.keys()].join(',') !== 'green,yellow' || voices.length < 4) return 'missing speech';
-      for (const [id, s] of seen) {
-        const victim = gen.result.contestants.find((c) => c.id === id);
-        if (s.tick !== Math.round(victim.deathTime / DT) || !(s.dead - s.full >= fps * 0.6)) return `late line: ${id}`;
+      const speakers = [...seen.values()];
+      const expected = talk === 'full' ? 'green,blue,red,blue' : 'green,red';
+      if (speakers.map((s) => s.id).join(',') !== expected || voices.filter((v) => !v.syllable).length !== seen.size) return 'missing speech';
+      for (const s of speakers) {
+        if (s.kind === 'reply') {
+          if (s.dead || !s.full) return 'lost reply';
+          continue;
+        }
+        const victim = gen.result.contestants.find((c) => c.id === s.id);
+        // At 3/8 speed a 30 fps frame spans 1.5 ticks: the first dead frame may be one tick late.
+        const lag = s.tick - Math.round(victim.deathTime / DT);
+        if (lag < 0 || lag > 1 || !(s.dead - s.full >= fps * 0.6)) return `late line: ${s.id}`;
       }
-      const opens = [...seen.values()].map((s) => s.open.toFixed(6));
+      if (talk === 'last') continue;
+      const opens = speakers.map((s) => s.open.toFixed(6));
       const key = JSON.stringify([opens, game.moments, voices]);
       reference ??= key;
       if (key !== reference) return `schedule changed at ${fps}`;

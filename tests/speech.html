@@ -8,6 +8,8 @@
 import { generateLevel } from '../js/generation/LevelGenerator.js';
 import { resolveRaceConfig, VIEW_DEFAULTS, VIEW_W, VIEW_H, contestantById } from '../js/config/presets.js';
 import { PERSONAS } from '../js/config/personas.js';
+import { LINES } from '../js/config/dialogue.js';
+import { formatLine } from '../js/core/LastWords.js';
 import { Simulation } from '../js/core/Simulation.js';
 import { Renderer } from '../js/rendering/Renderer.js';
 import { Camera } from '../js/rendering/Camera.js';
@@ -25,10 +27,10 @@ const want = q.get('id') || 'red';
 const c = sim.contestants.find((k) => k.id === want && k.alive) || sim.contestants.find((k) => k.alive);
 const persona = PERSONAS[c.id];
 const cause = q.get('cause') || 'danger';
-const pool = persona.lines[cause];
-let text = pool[+(q.get('line') || 0) % pool.length].replace('{killer}', q.get('killer') || 'BLUE');
-if (persona.case === 'upper') text = text.toUpperCase();
-else if (persona.case === 'lower') text = text.toLowerCase();
+const pool = LINES[c.id][cause];
+const reply = cause === 'taunt' || cause === 'react';
+const other = (q.get(reply ? 'victim' : 'killer') || 'blue').toLowerCase();
+const text = formatLine(persona, pool[+(q.get('line') || 0) % pool.length], other);
 const zoom = +(q.get('zoom') || 3);
 const cam = new Camera(); cam.setWorld(g.level.width, g.level.height);
 cam.update(sim, 'auto', 0, true);
@@ -36,7 +38,7 @@ cam.zoom = zoom; cam.x = c.x - VIEW_W / 2 / zoom; cam.y = c.y - VIEW_H * 0.55 / 
 const s = cam.worldToScreen(c.x, c.y);
 const def = contestantById(c.id);
 const lw = {
-  id: c.id, name: def.name, color: def.color, light: def.light, dark: def.dark, persona, text,
+  kind: reply ? 'reply' : 'last', id: c.id, name: def.name, color: def.color, light: def.light, dark: def.dark, persona, text,
   shown: Math.min(text.length, +(q.get('shown') ?? 99)), age: +(q.get('age') || 0.6), dur: +(q.get('dur') || 1.6),
   x: s.x, y: s.y, size: 12 * zoom, alive: q.get('alive') !== '0',
 };

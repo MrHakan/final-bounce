@@ -837,8 +837,8 @@ export class Renderer {
     classic:  { size: 20, family: FONT_LABEL, weight: 600, spacing: 0.3, padX: 22, padY: 10, headH: 0,  minW: 100, maxW: 280, mT: 4,  mB: 6,  mS: 5  },
   };
 
-  // Last words: a racer's speech bubble in the moment before it dies.
-  // Screen space, drawn over the race and under the result card.
+  // Last words: one speaker at a time, in screen space under the result card.
+  //   lw.kind : 'last' (victim) | 'reply' (killer or witness)
   //   lw.id/name/color/light/dark : the racer's colour
   //   lw.persona : PERSONAS entry (js/config/personas.js); persona.bubble is the style key
   //   lw.text    : the finished line (case already applied)

@@ -112,7 +112,7 @@ function waitDequeue(enc) {
 function predictFrames(game, fps) {
   const r = game.gen && game.gen.result;
   const base = r ? r.duration : 35;
-  const speech = game.view.lastWords ? game.moments.length * extraSeconds : 0;
+  const speech = game.moments.length * extraSeconds;
   return Math.round((base + speech + 0.35 + 1.8 + 0.5) * fps);
 }
 
