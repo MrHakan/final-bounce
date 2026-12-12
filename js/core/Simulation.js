@@ -8,6 +8,7 @@ import { Contestant } from '../entities/Contestant.js';
 import { Weapon } from '../entities/Weapon.js';
 import { FinishZone } from '../entities/FinishZone.js';
 import { DangerZone } from '../entities/DangerZone.js';
+import { Hunter } from '../entities/Hunter.js';
 import { SpatialGrid } from '../physics/SpatialGrid.js';
 import { circleRect, circleCircle, contact } from '../physics/Collision.js';
 
@@ -19,6 +20,7 @@ const CRUSH = 0.25;
 const STALL_BIAS = 0.7;
 
 const MAJOR = new Set(['weaponPickup', 'kill', 'dangerDeath', 'nearMiss', 'surgeTell', 'surge', 'surgeEscape',
+  'attackTell', 'attack', 'attackEscape',
   'barrierBreak', 'finalBreak', 'finish', 'leadChange', 'weaponBreak', 'weaponLost', 'antiStuck', 'orphan', 'raceEnd']);
 
 export class Simulation {
@@ -40,7 +42,8 @@ export class Simulation {
     for (const b of this.barriers) this.grid.insert(b, b.x, b.y, b.w, b.h);
     this.weapon = level.weapon ? new Weapon(level.weapon.x, level.weapon.y, this.params.weaponKills) : null;
     this.finish = new FinishZone(level.finish);
-    this.danger = new DangerZone(this.params.danger, this.field);
+    this.hunter = this.params.danger.mode === 'hunter';
+    this.danger = this.hunter ? new Hunter(level, this.contestants) : new DangerZone(this.params.danger, this.field);
 
     this.events = [];   // events produced by the latest step (drained by the caller)
     this.log = [];      // highlight timeline of the whole race
@@ -87,11 +90,19 @@ export class Simulation {
       if (!rear || c.courseDist < rear.courseDist) rear = c;
       count++;
     }
-    if (dz.locked && dz.active) dz.locked = this.stallCols.some((col) => col.every((b) => b.alive));
+    if (dz.locked && (dz.active || this.hunter)) dz.locked = this.stallCols.some((col) => col.every((b) => b.alive));
     const canHunt = dz.alive && !dz.locked && !this.winner && count > 1 &&
       dz.dist > (this.stallRect?.h || 0) && !cs.some((c) => c.active && this.inStall(c));
     dz.update(this.tick, rear, canHunt);
-    if (phase !== dz.phase && (dz.phase === 'tell' || dz.phase === 'surge')) {
+    if (phase !== dz.phase && this.hunter) {
+      if (dz.phase === 'tell') this.emit('attackTell', dz.event);
+      if (dz.phase === 'strike') this.emit('attack', dz.event);
+      if (phase === 'strike') {
+        for (const c of cs) if (c.active && dz.threatened.has(c.id) && !dz.arrival.has(this.field.idxAt(c.x, c.y))) {
+          this.emit('attackEscape', { ...dz.event, actor: c.id });
+        }
+      }
+    } else if (phase !== dz.phase && (dz.phase === 'tell' || dz.phase === 'surge')) {
       this.emit(dz.phase === 'tell' ? 'surgeTell' : 'surge', { actor: dz.target.id, reach: dz.reach });
     }
 
@@ -299,7 +310,8 @@ export class Simulation {
         const b = cs[j];
         if (!b.active || !a.active) continue;
         if (!circleCircle(a.x, a.y, a.r, b.x, b.y, b.r)) continue;
-        if (a.hasWeapon !== b.hasWeapon) {
+        const protectedTick = this.hunter && (this.danger.locked || this.danger.phase === 'tell');
+        if (a.hasWeapon !== b.hasWeapon && !protectedTick) {
           const killer = a.hasWeapon ? a : b, victim = a.hasWeapon ? b : a;
           this.kill(victim, 'kill', killer);
           continue;
@@ -375,9 +387,19 @@ export class Simulation {
         c.dangerGap = gap;
       }
       // A warning can bounce, not crush. A lunge cannot wipe the whole pack.
-      if (gap < c.r * CRUSH && !dz.locked && dz.phase !== 'tell' &&
+      if (gap < c.r * CRUSH && !dz.locked && dz.phase !== 'tell' && dz.phase !== 'strike' &&
           !(dz.phase === 'surge' && this.activeCount === 1)) {
         this.kill(c, 'danger', null); return;
+      }
+    }
+    if (this.hunter && (dz.phase === 'tell' || dz.phase === 'strike')) {
+      const arrival = dz.arrival.get(f.idxAt(c.x, c.y));
+      if (arrival !== undefined) {
+        dz.threatened.add(c.id);
+        if (dz.phase === 'strike' && arrival <= dz.sweep && this.activeCount > 1) {
+          c.deathAttack = dz.spec.id;
+          this.kill(c, 'danger', null); return;
+        }
       }
     }
     if (dz.phase === 'surge' && gap <= c.size) c.closeSurge = dz.start;
@@ -410,9 +432,11 @@ export class Simulation {
         }
       }
     } else {
-      this.emit('dangerDeath', { actor: c.id, x: c.x, y: c.y });
+      const tag = c.deathAttack ? { attack: c.deathAttack, tier: this.danger.spec.tier } : null;
+      this.emit('dangerDeath', { actor: c.id, x: c.x, y: c.y, ...tag });
     }
-    this.emit('eliminated', { actor: c.id, cause, by: c.killedBy, x: c.x, y: c.y });
+    this.emit('eliminated', { actor: c.id, cause, by: c.killedBy, x: c.x, y: c.y,
+      ...(c.deathAttack && { attack: c.deathAttack }) });
     if (c.hasWeapon) {
       c.hasWeapon = false;
       if (this.weapon) { this.weapon.state = 'gone'; this.emit('weaponLost', { actor: c.id, x: c.x, y: c.y }); }
@@ -521,6 +545,7 @@ export class Simulation {
       contestants: this.contestants.map((c) => ({
         id: c.id, alive: c.alive, finished: c.finished, finishTime: c.finishTime, place: c.place,
         deathTime: c.deathTime, deathCause: c.deathCause, killedBy: c.killedBy, kills: c.kills,
+        ...(c.deathAttack && { deathAttack: c.deathAttack }),
         blocksDestroyed: c.blocksDestroyed, maxProgress: c.maxProgress, bounces: c.bounces,
       })),
       log: this.log.map((e) => ({ ...e })),

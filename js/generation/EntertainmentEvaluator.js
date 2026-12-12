@@ -13,7 +13,8 @@
 //
 // Penalties: instant wipes, no winner, stalled racers, dead air, one racer
 // leading wire to wire.
-const HIGHLIGHTS = new Set(['weaponPickup', 'kill', 'dangerDeath', 'nearMiss', 'surgeEscape', 'barrierBreak', 'finalBreak', 'finish', 'leadChange']);
+const bonus = ({ tier }) => ({ uncommon: 0.25, rare: 0.5, epic: 0.75, legendary: 1 }[tier] || 0);
+const HIGHLIGHTS = new Set(['weaponPickup', 'kill', 'dangerDeath', 'nearMiss', 'surgeEscape', 'attackEscape', 'barrierBreak', 'finalBreak', 'finish', 'leadChange']);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 export function evaluateRace(result, level, cfg) {
@@ -31,14 +32,15 @@ export function evaluateRace(result, level, cfg) {
   const misses = ofType('nearMiss');
   const escapes = misses.filter((e) => survived(result, e.actor, e.time + 1.5));
   const closest = escapes.length ? Math.min(...escapes.map((e) => e.gap)) : Infinity;
-  const clears = ofType('surgeEscape').filter((e) => survived(result, e.actor, e.time + 1.5));
+  const clears = ofType('surgeEscape').concat(ofType('attackEscape')).filter((e) => survived(result, e.actor, e.time + 1.5));
+  const escapePoints = clears.reduce((sum, e) => sum + 2 + bonus(e), 0);
   const proximity = closest <= 6 ? 6 : closest <= 12 ? 3 : 0;
-  parts.tension = Math.min(20, Math.min(14, escapes.length * 1.5) + proximity + Math.min(4, clears.length * 2));
+  parts.tension = Math.min(20, Math.min(14, escapes.length * 1.5) + proximity + Math.min(4, escapePoints));
 
   // conflict
   const pickup = log.find((e) => e.type === 'weaponPickup');
-  const crushed = ofType('dangerDeath').filter((e) => e.time > 4).length;
-  parts.conflict = (pickup ? (pickup.time < dur * 0.6 ? 6 : 3) : 0) + Math.min(2, ofType('kill').length) * 5 + Math.min(2, crushed) * 2.5;
+  const crushed = ofType('dangerDeath').filter((e) => e.time > 4).reduce((sum, e) => sum + 2.5 + bonus(e), 0);
+  parts.conflict = (pickup ? (pickup.time < dur * 0.6 ? 6 : 3) : 0) + Math.min(2, ofType('kill').length) * 5 + Math.min(5, crushed);
 
   // finish
   parts.finish = 0;

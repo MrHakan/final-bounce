@@ -36,6 +36,10 @@ export const PALETTE = {
 export const FONT_LABEL = '"Barlow Condensed", "Arial Narrow", "Roboto Condensed", sans-serif';
 export const FONT_MONO = '"IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace';
 
+const TIER_COLOR = { common: '#ded7ef', uncommon: '#80e7a2', rare: '#65caff', epic: '#db9aff', legendary: '#ffca54' };
+const TIER_RANK = { common: 0, uncommon: 1, rare: 2, epic: 3, legendary: 4 };
+const ATTACK_CACHE = new WeakMap();
+const ATK_EDGE_ANY = 1, ATK_EDGE_OPEN = 2, ATK_EDGE_FAR = 4, ATK_EDGE_NEAR = 8, ATK_EDGE_FLOOD = 16;
 const GRID = 24;
 const TRAIL_LEN = 8;
 const ease = (t) => 1 - (1 - t) * (1 - t); // quick ease-out, no overshoot
@@ -251,6 +255,1240 @@ export class Renderer {
     ctx.globalAlpha = 1;
   }
 
+  drawAttack(dz, tick = 0) {
+    if (!dz.arrival || !dz.arrival.size || !dz.spec) return;
+    if (dz.phase === 'recover' && dz.recede <= 0) return;
+    const data = this.attackCache(dz);
+    const id = dz.spec.id;
+    if (id === 'lash') this.drawLash(dz, data, tick);
+    else if (id === 'jaws') this.drawJaws(dz, data, tick);
+    else if (id === 'wave') this.drawWave(dz, data, tick);
+    else if (id === 'eruption') this.drawEruption(dz, data, tick);
+    else this.drawLunge(dz, data, tick);
+    this.ctx.globalAlpha = 1;
+  }
+
+  attackHash(n) {
+    let x = (n | 0) ^ 0x9e3779b9;
+    x = Math.imul(x ^ (x >>> 16), 0x85ebca6b);
+    x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35);
+    return (x ^ (x >>> 16)) >>> 0;
+  }
+
+  attackCache(dz) {
+    const hit = ATTACK_CACHE.get(dz.arrival);
+    if (hit) return hit;
+    const { arrival, field, spec, dist } = dz;
+    const { cols, floor, danger } = field;
+    const rows = (floor.length / cols) | 0;
+    const n = arrival.size;
+    const id = spec.id;
+    const seed = dz.start | 0;
+
+    const idx = new Int32Array(n);
+    const xs = new Int16Array(n);
+    const ys = new Int16Array(n);
+    const at = new Float32Array(n);
+    const norm = new Float32Array(n);
+    const flags = new Uint8Array(n);
+    const hashes = new Uint8Array(n);
+
+    let k = 0, minAt = Infinity, maxAt = 0;
+    for (const [i, t] of arrival) {
+      idx[k] = i;
+      xs[k] = (i % cols) * TILE;
+      ys[k] = ((i / cols) | 0) * TILE;
+      at[k] = t;
+      if (t < minAt) minAt = t;
+      if (t > maxAt) maxAt = t;
+      hashes[k] = this.attackHash(i ^ Math.imul(seed, 2654435761)) & 255;
+      k++;
+    }
+    const spanAt = maxAt > 1e-4 ? maxAt : 1;
+    const byRow = new Map();
+    for (let m = 0; m < n; m++) {
+      const i = idx[m];
+      norm[m] = at[m] / spanAt;
+      const tx = i % cols, ty = (i / cols) | 0;
+      let rowList = byRow.get(ty);
+      if (!rowList) { rowList = []; byRow.set(ty, rowList); }
+      rowList.push(tx);
+
+      const d0 = danger[i];
+      let f = 0;
+      // Inspect 4 orthogonal neighbours to separate open floor, walls and flood.
+      for (let dir = 0; dir < 4; dir++) {
+        const nx = dir === 0 ? tx - 1 : dir === 1 ? tx + 1 : tx;
+        const ny = dir === 2 ? ty - 1 : dir === 3 ? ty + 1 : ty;
+        if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) { f |= ATK_EDGE_ANY; continue; }
+        const j = ny * cols + nx;
+        if (arrival.has(j)) continue;
+        f |= ATK_EDGE_ANY;
+        if (floor[j]) {
+          if (id === 'eruption' || danger[j] >= dist) {
+            f |= ATK_EDGE_OPEN;
+            if (danger[j] > d0) f |= ATK_EDGE_FAR;
+            else f |= ATK_EDGE_NEAR;
+          } else {
+            f |= ATK_EDGE_FLOOD;
+          }
+        }
+      }
+      flags[m] = f;
+    }
+
+    // Merge contiguous horizontal tiles into runs for ultra-cheap full-area fills.
+    const runsArr = [];
+    for (const [ty, txs] of byRow) {
+      txs.sort((a, b) => a - b);
+      let r0 = txs[0], prev = txs[0];
+      for (let m = 1; m <= txs.length; m++) {
+        const cur = m < txs.length ? txs[m] : -999;
+        if (cur !== prev + 1) {
+          runsArr.push(r0 * TILE, ty * TILE, (prev - r0 + 1) * TILE);
+          r0 = cur;
+        }
+        prev = cur;
+      }
+    }
+    const runs = Int16Array.from(runsArr);
+    const data = { n, idx, xs, ys, at, norm, flags, hashes, runs, minAt, maxAt: spanAt, seed };
+
+    if (id === 'lash') {
+      // Slice the band by longitudinal norm into 24 spine nodes to compute lateral coords.
+      const BINS = 24;
+      const sx = new Float32Array(BINS), sy = new Float32Array(BINS), sc = new Int32Array(BINS);
+      for (let m = 0; m < n; m++) {
+        const b = Math.min(BINS - 1, (norm[m] * BINS) | 0);
+        sx[b] += xs[m] + 2; sy[b] += ys[m] + 2; sc[b]++;
+      }
+      for (let b = 0; b < BINS; b++) if (sc[b] > 0) { sx[b] /= sc[b]; sy[b] /= sc[b]; }
+      // Fill any sparse empty bin by interpolating neighbours.
+      for (let b = 0; b < BINS; b++) {
+        if (sc[b] > 0) continue;
+        let l = b - 1, r = b + 1;
+        while (l >= 0 && sc[l] === 0) l--;
+        while (r < BINS && sc[r] === 0) r++;
+        if (l >= 0 && r < BINS) { const t = (b - l) / (r - l); sx[b] = sx[l] + (sx[r] - sx[l]) * t; sy[b] = sy[l] + (sy[r] - sy[l]) * t; }
+        else if (l >= 0) { sx[b] = sx[l]; sy[b] = sy[l]; }
+        else if (r < BINS) { sx[b] = sx[r]; sy[b] = sy[r]; }
+      }
+      const latDist = new Float32Array(n);
+      const sideSign = new Float32Array(n);
+      for (let m = 0; m < n; m++) {
+        const b = Math.min(BINS - 1, (norm[m] * BINS) | 0);
+        const b0 = Math.max(0, b - 1), b1 = Math.min(BINS - 1, b + 1);
+        let tx = sx[b1] - sx[b0], ty = sy[b1] - sy[b0];
+        const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
+        const dx = xs[m] + 2 - sx[b], dy = ys[m] + 2 - sy[b];
+        latDist[m] = Math.hypot(dx, dy);
+        sideSign[m] = dx * (-ty) + dy * tx;
+      }
+      data.spineX = sx; data.spineY = sy; data.latDist = latDist; data.sideSign = sideSign;
+    } else if (id === 'jaws') {
+      // Split open boundary into near jaw lip and far jaw lip, chain them, and place teeth.
+      const nearLip = [], farLip = [];
+      for (let m = 0; m < n; m++) {
+        if (!(flags[m] & ATK_EDGE_OPEN)) continue;
+        const gap = danger[idx[m]] - dist;
+        if (gap < 42) nearLip.push(m);
+        else if (gap > 58) farLip.push(m);
+      }
+      const teeth = [];
+      const addLipTeeth = (lip, isFar) => {
+        const used = new Uint8Array(lip.length);
+        const placed = [];
+        let remaining = lip.length;
+        while (remaining > 0) {
+          // Pick an endpoint (fewest nearby lip neighbours) to walk a clean chain.
+          let start = -1, bestDeg = 99;
+          for (let a = 0; a < lip.length; a++) {
+            if (used[a]) continue;
+            const ax = xs[lip[a]], ay = ys[lip[a]];
+            let deg = 0;
+            for (let b = 0; b < lip.length; b++) {
+              if (a === b || used[b]) continue;
+              if (Math.abs(xs[lip[b]] - ax) <= TILE * 2 && Math.abs(ys[lip[b]] - ay) <= TILE * 2) deg++;
+            }
+            if (deg < bestDeg) { bestDeg = deg; start = a; }
+          }
+          if (start < 0) break;
+          const chain = [lip[start]];
+          used[start] = 1; remaining--;
+          for (;;) {
+            const cur = chain[chain.length - 1];
+            const cx = xs[cur], cy = ys[cur];
+            let best = -1, bd = 144; // <= 12px step
+            for (let a = 0; a < lip.length; a++) {
+              if (used[a]) continue;
+              const dx = xs[lip[a]] - cx, dy = ys[lip[a]] - cy;
+              const d2 = dx * dx + dy * dy;
+              if (d2 < bd) { bd = d2; best = a; }
+            }
+            if (best < 0) break;
+            used[best] = 1; remaining--;
+            chain.push(lip[best]);
+          }
+          // Sample evenly spaced teeth along the chain (staggered between near & far lips).
+          let arc = isFar ? 8 : 2;
+          const spacing = 15;
+          for (let c = 0; c < chain.length; c++) {
+            const m = chain[c];
+            if (c > 0) {
+              const p = chain[c - 1];
+              arc += Math.hypot(xs[m] - xs[p], ys[m] - ys[p]);
+            }
+            if (arc < spacing && c > 0) continue;
+            if (c === 0 && isFar && chain.length > 2) continue;
+            const i = idx[m], t0 = at[m];
+            const tx0 = i % cols, ty0 = (i / cols) | 0;
+            // Smooth inward normal: average direction toward higher-arrival tiles in 5x5 box.
+            let nx = 0, ny = 0;
+            for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+              const jx = tx0 + dx, jy = ty0 + dy;
+              if (jx < 0 || jx >= cols || jy < 0 || jy >= rows) continue;
+              const jt = arrival.get(jy * cols + jx);
+              if (jt !== undefined && jt > t0) {
+                const w = jt - t0;
+                nx += dx * w; ny += dy * w;
+              }
+            }
+            const nl = Math.hypot(nx, ny);
+            if (nl < 1e-4) continue;
+            nx /= nl; ny /= nl;
+            // Root tooth 2.5px inward so the ink outline never pokes out behind the gumline.
+            const bx = xs[m] + 2 + nx * 2.5, by = ys[m] + 2 + ny * 2.5;
+            // Enforce minimum Euclidean spacing on the same lip so tight curves never crowd.
+            let tooClose = false;
+            for (let q = 0; q < placed.length; q++) {
+              const dx = placed[q].x - bx, dy = placed[q].y - by;
+              if (dx * dx + dy * dy < 132) { tooClose = true; break; } // >= 11.5px apart
+            }
+            if (tooClose) continue;
+            // Raymarch inward to find local bite-line distance (halfSpan).
+            let bestSpan = 0, bestT = t0;
+            for (let step = 4; step <= 38; step += 2) {
+              const rx = Math.floor((bx + nx * step) / TILE);
+              const ry = Math.floor((by + ny * step) / TILE);
+              if (rx < 0 || rx >= cols || ry < 0 || ry >= rows) break;
+              const rt = arrival.get(ry * cols + rx);
+              if (rt === undefined) break;
+              if (rt >= bestT - 0.015) { bestT = Math.max(bestT, rt); bestSpan = step; }
+              else break;
+            }
+            if (bestSpan >= 12) {
+              arc = 0;
+              const tooth = { x: bx, y: by, nx, ny, span: Math.min(31, bestSpan), far: isFar, h: hashes[m] };
+              placed.push(tooth);
+              teeth.push(tooth);
+            }
+          }
+        }
+      };
+      addLipTeeth(nearLip, false);
+      addLipTeeth(farLip, true);
+      data.teeth = teeth;
+    } else if (id === 'eruption') {
+      // Find vent centre from lowest-arrival tiles.
+      let cx = 0, cy = 0, cc = 0;
+      for (let m = 0; m < n; m++) {
+        if (at[m] <= minAt + 0.028) { cx += xs[m] + 2; cy += ys[m] + 2; cc++; }
+      }
+      if (cc > 0) { cx /= cc; cy /= cc; }
+      else { cx = xs[0] + 2; cy = ys[0] + 2; }
+      // Snap vent centre to 2px grid for crisp pixel rings.
+      cx = Math.round(cx / 2) * 2;
+      cy = Math.round(cy / 2) * 2;
+      const range = spec.range || 72;
+
+      // Build 8 continuous jagged radiating cracks + mid-way forks constrained to arrival tiles.
+      const cracks = [];
+      const seen = new Set();
+      const baseAng = (this.attackHash(seed ^ 0x51a7) / 4294967296) * Math.PI * 2;
+      const traceCrack = (startX, startY, ang, r0, rMax, main, hSalt) => {
+        const dx = Math.cos(ang), dy = Math.sin(ang);
+        const ox = -dy, oy = dx;
+        let lat = 0, prevTx = -1, prevTy = -1;
+        for (let r = r0; r <= rMax; r += 2) {
+          const segIdx = (r / 4) | 0;
+          const stepH = this.attackHash(seed ^ hSalt ^ (segIdx * 37));
+          if ((r & 3) === 0 && (stepH & 3) === 0) lat += ((stepH & 4) ? 2 : -2);
+          lat = Math.max(-6, Math.min(6, lat));
+          const wx = startX + dx * (r - r0) + ox * lat;
+          const wy = startY + dy * (r - r0) + oy * lat;
+          const tx = Math.floor(wx / TILE), ty = Math.floor(wy / TILE);
+          if (tx < 0 || tx >= cols || ty < 0 || ty >= rows) break;
+          const ti = ty * cols + tx;
+          if (!arrival.has(ti)) break;
+          // Bridge any diagonal step with a 4-connected tile so cracks stay unbroken.
+          if (prevTx >= 0 && tx !== prevTx && ty !== prevTy) {
+            const bi = prevTy * cols + tx;
+            if (arrival.has(bi) && !seen.has(bi)) {
+              seen.add(bi);
+              cracks.push({ x: tx * TILE, y: prevTy * TILE, rn: Math.min(1, r / range), main });
+            }
+          }
+          if (!seen.has(ti)) {
+            seen.add(ti);
+            cracks.push({ x: tx * TILE, y: ty * TILE, rn: Math.min(1, r / range), main });
+          }
+          prevTx = tx; prevTy = ty;
+          // Mid-way branch on alternating primary cracks.
+          if (main && (hSalt & 1) === 0 && r === 32) {
+            const branchDir = (stepH & 8) ? 0.56 : -0.56;
+            traceCrack(wx, wy, ang + branchDir, r + 2, Math.min(range - 4, r + 26), false, hSalt + 97);
+          }
+        }
+      };
+      for (let c = 0; c < 8; c++) {
+        const jh = this.attackHash(seed ^ (c * 7919 + 13));
+        const jitter = ((jh & 255) / 255 - 0.5) * 0.34;
+        traceCrack(cx, cy, baseAng + (c * Math.PI * 2) / 8 + jitter, 6, range - 2, true, c * 131 + 7);
+      }
+
+      // Deterministic chunky debris (strike) & droplets (recover).
+      const debris = [];
+      for (let p = 0; p < 14; p++) {
+        const h1 = this.attackHash(seed ^ (p * 4099 + 31));
+        const h2 = this.attackHash(seed ^ (p * 8191 + 73));
+        const ang = (p / 14) * Math.PI * 2 + ((h1 & 255) / 255 - 0.5) * 0.35;
+        const distOut = 26 + ((h2 & 255) / 255) * (range - 20);
+        const arcH = 10 + ((h1 >>> 8) & 15);
+        const size = (h2 & 3) === 0 ? 6 : 4;
+        const delay = ((h1 >>> 16) & 63) / 63 * 0.16;
+        const tone = p % 5 === 0 ? 3 : p % 3 === 0 ? 2 : p % 2 === 0 ? 1 : 0; // 0 purple, 1 crest, 2 wall, 3 gold
+        debris.push({ ang, distOut, arcH, size, delay, tone });
+      }
+      const droplets = [];
+      for (let p = 0; p < 16; p++) {
+        const h1 = this.attackHash(seed ^ (p * 6151 + 199));
+        const h2 = this.attackHash(seed ^ (p * 2971 + 401));
+        const ang = ((h1 & 1023) / 1024) * Math.PI * 2;
+        const rad = 10 + Math.sqrt((h2 & 1023) / 1024) * (range - 16);
+        const lx = Math.round((cx + Math.cos(ang) * rad) / 2) * 2;
+        const ly = Math.round((cy + Math.sin(ang) * rad) / 2) * 2;
+        const ti = Math.floor(ly / TILE) * cols + Math.floor(lx / TILE);
+        if (arrival.has(ti)) {
+          droplets.push({ x: lx, y: ly, drop: 14 + ((h1 >>> 12) & 15), phase: ((h2 >>> 10) & 31) / 31 * 0.28, tone: p % 7 === 0 ? 2 : p % 2 });
+        }
+      }
+      data.cx = cx; data.cy = cy; data.range = range;
+      data.cracks = cracks; data.debris = debris; data.droplets = droplets;
+    }
+
+    ATTACK_CACHE.set(dz.arrival, data);
+    return data;
+  }
+
+  fillRuns(runs) {
+    const { ctx } = this;
+    ctx.beginPath();
+    for (let i = 0; i < runs.length; i += 3) ctx.rect(runs[i], runs[i + 1], runs[i + 2], TILE);
+    ctx.fill();
+  }
+
+  // ---------- 1. LUNGE (common): baseline shaded floor + crisp stop-line ----------
+  drawLunge(dz, d, tick) {
+    const { ctx } = this;
+    const { n, xs, ys, at, norm, flags, runs } = d;
+    const { phase, charge, sweep, recede } = dz;
+    const tell = phase === 'tell', receding = phase === 'recover';
+
+    if (receding) {
+      ctx.fillStyle = PALETTE.purple;
+      ctx.globalAlpha = 0.28 * recede;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (norm[m] <= recede) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+      ctx.globalAlpha = Math.min(1, recede * 1.4);
+      ctx.fillStyle = PALETTE.purpleEdge;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        if (norm[m] <= recede && norm[m] > recede - 0.14) ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+      ctx.fill();
+      return;
+    }
+
+    // Stepped shaded floor (matches classic Alive lunge language).
+    ctx.fillStyle = PALETTE.purple;
+    ctx.globalAlpha = tell ? (charge > 0.67 ? 0.36 : 0.14 + Math.floor(charge * 3) * 0.08) : 0.26;
+    this.fillRuns(runs);
+    ctx.globalAlpha = 1;
+
+    if (tell) {
+      const hot = charge > 0.67;
+      const pulse = hot && (((tick - dz.start) >> 2) & 1) === 0;
+      // Solid stepped line where the lunge stops against open floor.
+      ctx.fillStyle = pulse ? PALETTE.purpleCrest : PALETTE.purpleEdge;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        if (flags[m] & ATK_EDGE_FAR) ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+      ctx.fill();
+      // Final-third tension coil right at the flood seam.
+      if (hot) {
+        ctx.fillStyle = PALETTE.purpleCrest;
+        ctx.beginPath();
+        for (let m = 0; m < n; m++) {
+          if (flags[m] & ATK_EDGE_FLOOD) ctx.rect(xs[m], ys[m], TILE, TILE);
+        }
+        ctx.fill();
+      }
+      return;
+    }
+
+    // Strike: solid body + collar + bright leading crest.
+    ctx.fillStyle = PALETTE.purpleEdge;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) if (at[m] > sweep && (flags[m] & ATK_EDGE_FAR)) ctx.rect(xs[m], ys[m], TILE, TILE);
+    ctx.fill();
+
+    ctx.fillStyle = PALETTE.purple;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) if (at[m] <= sweep && sweep - at[m] >= 0.22) ctx.rect(xs[m], ys[m], TILE, TILE);
+    ctx.fill();
+
+    ctx.fillStyle = PALETTE.purpleEdge;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) if (at[m] <= sweep && sweep - at[m] >= 0.10 && sweep - at[m] < 0.22) ctx.rect(xs[m], ys[m], TILE, TILE);
+    ctx.fill();
+
+    ctx.fillStyle = PALETTE.purpleCrest;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) if (at[m] <= sweep && (sweep - at[m] < 0.10 || (flags[m] & ATK_EDGE_FAR))) ctx.rect(xs[m], ys[m], TILE, TILE);
+    ctx.fill();
+
+    // Crisp impact snap on the far stop-line when the lunge lands.
+    if (sweep >= 0.85) {
+      ctx.fillStyle = TIER_COLOR.common;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if ((flags[m] & ATK_EDGE_FAR) && (m & 1) === 0) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+    }
+  }
+
+  // ---------- 2. LASH (uncommon): creeping / whipping tentacle ----------
+  drawLash(dz, d, tick) {
+    const { ctx } = this;
+    const { n, xs, ys, at, norm, flags, hashes, runs, latDist, sideSign, maxAt } = d;
+    const { phase, charge, sweep, recede } = dz;
+    const age = tick - dz.start;
+    const tell = phase === 'tell', receding = phase === 'recover';
+    const accent = TIER_COLOR.uncommon;
+
+    if (receding) {
+      // Tentacle slithers back into the flood along norm <= recede.
+      ctx.fillStyle = PALETTE.purple;
+      ctx.globalAlpha = 0.24 * recede;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (norm[m] <= recede) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+      ctx.globalAlpha = Math.min(1, recede * 1.3);
+      ctx.fillStyle = PALETTE.purpleEdge;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        if (norm[m] <= recede && (latDist[m] <= 3.2 || norm[m] > recede - 0.12)) ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+      ctx.fill();
+      ctx.fillStyle = PALETTE.purpleCrest;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        if (norm[m] <= recede && norm[m] > recede - 0.08 && latDist[m] <= 4) ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+      ctx.fill();
+      return;
+    }
+
+    // Honest lethal band wash.
+    ctx.fillStyle = PALETTE.purple;
+    ctx.globalAlpha = tell ? 0.14 + charge * 0.22 : 0.22;
+    this.fillRuns(runs);
+    ctx.globalAlpha = 1;
+
+    if (tell) {
+      const hot = charge > 0.67;
+      // Directional marching guide-rail along the band edges; locks solid in final third.
+      const march = (age >> 2) & 3;
+      ctx.fillStyle = PALETTE.purpleEdge;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        if (!(flags[m] & ATK_EDGE_OPEN)) continue;
+        const seg = (Math.floor(norm[m] * 20) - march) & 3;
+        if (hot || seg < 2 || norm[m] > 0.9) ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+      ctx.fill();
+
+      // Creeping tentacle grows to 82%, then coils back in the final third before whipping!
+      const reach = !hot ? 0.28 + ease(charge / 0.67) * 0.54 : 0.82 - ((charge - 0.67) / 0.33) * 0.24;
+      const freq = hot ? 14 : 9;
+      const speed = hot ? 0.26 : 0.13;
+      const amp = hot ? 3.8 : 2.6;
+      const thick = hot ? 4.2 : 3.4;
+
+      // Solid unbroken dark tentacle body creeping inside the shaded band.
+      ctx.fillStyle = PALETTE.purple;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        if (norm[m] > reach) continue;
+        const w = Math.sin(norm[m] * freq - age * speed) * amp * Math.min(1, norm[m] * 3);
+        const halfW = Math.max(2.6, thick * (1.2 - 0.35 * (norm[m] / Math.max(0.1, reach))));
+        if (Math.abs(sideSign[m] - w) <= halfW) ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+      ctx.fill();
+
+      // Bright dorsal scales along the creeping tentacle.
+      ctx.fillStyle = hot ? PALETTE.purpleCrest : PALETTE.purpleEdge;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        if (norm[m] > reach) continue;
+        const w = Math.sin(norm[m] * freq - age * speed) * amp * Math.min(1, norm[m] * 3);
+        const dLine = Math.abs(sideSign[m] - w);
+        if (dLine <= 2.2 && (norm[m] > reach - 0.15 || ((Math.floor(norm[m] * 16) & 1) === 0))) {
+          ctx.rect(xs[m], ys[m], TILE, TILE);
+        }
+      }
+      ctx.fill();
+
+      // Sharp barbed head right at the creeping tentacle tip.
+      ctx.fillStyle = PALETTE.purpleCrest;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        if (norm[m] > reach || norm[m] < reach - 0.11) continue;
+        const w = Math.sin(norm[m] * freq - age * speed) * amp * Math.min(1, norm[m] * 3);
+        if (Math.abs(sideSign[m] - w) <= 3.6) ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+      ctx.fill();
+
+      // Restrained green glint on the tentacle tip + far target mark in the final third.
+      ctx.fillStyle = hot ? accent : PALETTE.wall;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        const atTip = norm[m] <= reach && norm[m] >= reach - 0.055 && latDist[m] <= 3.2;
+        const farTick = hot && (flags[m] & ATK_EDGE_OPEN) && norm[m] > 0.93 && (hashes[m] & 1) === 0;
+        if (atTip || farTick) ctx.rect(xs[m] + 1, ys[m] + 1, 2, 2);
+      }
+      ctx.fill();
+      return;
+    }
+
+    // Strike: whip snaps out in arrival order!
+    const snapped = sweep > maxAt;
+    const tipBand = 0.11;
+
+    // Subtle remaining guide edge ahead of the whip tip.
+    if (!snapped) {
+      ctx.fillStyle = PALETTE.purpleEdge;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (at[m] > sweep && (flags[m] & ATK_EDGE_OPEN)) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+    }
+
+    // Solid tentacle body (hit tiles).
+    ctx.fillStyle = PALETTE.purple;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) if (at[m] <= sweep) ctx.rect(xs[m], ys[m], TILE, TILE);
+    ctx.fill();
+
+    // Segmented dorsal ridge along the spine of the tentacle.
+    ctx.fillStyle = PALETTE.purpleEdge;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) {
+      if (at[m] > sweep) continue;
+      if (latDist[m] <= 3.0 || (flags[m] & ATK_EDGE_OPEN)) ctx.rect(xs[m], ys[m], TILE, TILE);
+    }
+    ctx.fill();
+
+    // Sucker / barb notches along one flank for unmistakable tentacle silhouette.
+    ctx.fillStyle = PALETTE.ink;
+    ctx.globalAlpha = 0.35;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) {
+      if (at[m] > sweep) continue;
+      if (sideSign[m] > 2.2 && sideSign[m] < 6.5 && ((Math.floor(norm[m] * 14) & 1) === 0)) {
+        ctx.rect(xs[m] + 1, ys[m] + 1, 2, 2);
+      }
+    }
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // Bright spine pulse + blazing whip-tip crest.
+    ctx.fillStyle = PALETTE.purpleCrest;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) {
+      if (at[m] > sweep) continue;
+      const isTip = sweep - at[m] < tipBand || (snapped && norm[m] > 0.86);
+      const isScale = latDist[m] <= 2.2 && ((Math.floor(norm[m] * 14) & 1) === 0);
+      if (isTip || isScale) ctx.rect(xs[m], ys[m], TILE, TILE);
+    }
+    ctx.fill();
+
+    // White-hot spear tip while whipping + whip-crack glint right after landing.
+    ctx.fillStyle = PALETTE.wall;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) {
+      if (at[m] > sweep) continue;
+      const head = !snapped && sweep - at[m] < 0.045 && latDist[m] <= 4.5;
+      const crack = snapped && sweep < maxAt + 0.32 && norm[m] > 0.92 && (flags[m] & ATK_EDGE_OPEN);
+      if (head || crack) ctx.rect(xs[m], ys[m], TILE, TILE);
+    }
+    ctx.fill();
+
+    // Crisp uncommon-green barb accent right behind the whip tip.
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) {
+      if (at[m] > sweep) continue;
+      const tipSpark = !snapped && sweep - at[m] >= 0.045 && sweep - at[m] < 0.095 && latDist[m] <= 2.4;
+      const endSpark = snapped && norm[m] > 0.88 && latDist[m] <= 2.4 && (hashes[m] & 1) === 0;
+      if (tipSpark || endSpark) ctx.rect(xs[m] + 1, ys[m] + 1, 2, 2);
+    }
+    ctx.fill();
+  }
+
+  // ---------- 3. JAWS (rare): pixel teeth snapping shut from both lips ----------
+  drawJaws(dz, d, tick) {
+    const { ctx } = this;
+    const { n, xs, ys, at, norm, flags, runs, teeth, maxAt } = d;
+    const { phase, charge, sweep, recede } = dz;
+    const age = tick - dz.start;
+    const tell = phase === 'tell', receding = phase === 'recover';
+    const accent = TIER_COLOR.rare;
+
+    if (receding) {
+      // Mouth loosens and recedes; teeth sink straight away.
+      ctx.fillStyle = PALETTE.purple;
+      ctx.globalAlpha = 0.32 * recede;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (norm[m] <= recede) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+      ctx.globalAlpha = Math.min(1, recede * 1.4);
+      ctx.fillStyle = PALETTE.purpleEdge;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        if (norm[m] <= recede && (norm[m] > recede - 0.14 || (flags[m] & ATK_EDGE_OPEN))) ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+      ctx.fill();
+      // Teeth shrink down and fade cleanly as they sink back into the receding gums.
+      const closed = Math.min(1, Math.max(0, sweep / maxAt));
+      const sinkLen = 9 * recede;
+      if (sinkLen >= 2) {
+        ctx.globalAlpha = Math.min(1, recede * 1.15);
+        this.drawJawTeeth(teeth, closed * (0.25 + 0.75 * recede), sinkLen, PALETTE.wall, null);
+        ctx.globalAlpha = 1;
+      }
+      return;
+    }
+
+    if (tell) {
+      const hot = charge > 0.67;
+      // Mouth interior wash: darker than lunge so the ring reads as an open maw.
+      ctx.fillStyle = PALETTE.purple;
+      ctx.globalAlpha = 0.24 + charge * 0.24;
+      this.fillRuns(runs);
+
+      // Deep dark throat band along the bite midline (norm > 0.45).
+      ctx.fillStyle = PALETTE.ink;
+      ctx.globalAlpha = 0.12 + charge * 0.18;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (norm[m] > 0.42) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
+      // Thick dark gumlines along both near & far lips where the teeth root.
+      ctx.fillStyle = PALETTE.purple;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (norm[m] < 0.18) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+
+      ctx.fillStyle = hot && ((age >> 2) & 1) === 0 ? PALETTE.purpleCrest : PALETTE.purpleEdge;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (flags[m] & ATK_EDGE_OPEN) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+
+      // Pixel teeth emerge along both lips and lengthen with charge (chattering slightly in final third).
+      const jitter = hot ? (((age >> 1) & 1) ? 0.04 : 0) : 0;
+      const toothLen = 5 + ease(charge) * 7;
+      const tipGlint = hot && ((age >> 2) & 1) === 0 ? accent : null;
+      this.drawJawTeeth(teeth, jitter, toothLen, PALETTE.wall, tipGlint);
+      return;
+    }
+
+    // Strike: both jaw halves slam inward along `arrival`, meeting at sweep = 0.5 (maxAt).
+    const p = clamp01(sweep / maxAt);
+    const clamped = sweep >= maxAt;
+
+    // Remaining un-bitten mouth gap (while jaws are still closing).
+    if (!clamped) {
+      ctx.fillStyle = PALETTE.purple;
+      ctx.globalAlpha = 0.34;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (at[m] > sweep) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+      ctx.fillStyle = PALETTE.ink;
+      ctx.globalAlpha = 0.24;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (at[m] > sweep && norm[m] > 0.55) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    // Solid closing jaw flesh for all hit tiles.
+    ctx.fillStyle = PALETTE.purple;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) if (at[m] <= sweep) ctx.rect(xs[m], ys[m], TILE, TILE);
+    ctx.fill();
+
+    // Crisp outer lips & advancing gum front.
+    ctx.fillStyle = PALETTE.purpleEdge;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) {
+      if (at[m] > sweep) continue;
+      if ((flags[m] & ATK_EDGE_OPEN) || sweep - at[m] < 0.09) ctx.rect(xs[m], ys[m], TILE, TILE);
+    }
+    ctx.fill();
+
+    // Bite-seam impact flash right after clamping shut.
+    if (clamped) {
+      const flash = sweep < maxAt + 0.18;
+      ctx.fillStyle = flash ? accent : PALETTE.purpleCrest;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (norm[m] > 0.86) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = PALETTE.purpleCrest;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (at[m] <= sweep && sweep - at[m] < 0.05) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+    }
+
+    // Teeth ride the closing jaw front and interlock right across the bite midline!
+    const snapAccent = clamped && sweep < maxAt + 0.22 ? accent : null;
+    this.drawJawTeeth(teeth, p, clamped ? 10 : 12, PALETTE.wall, snapAccent);
+  }
+
+  // Batched crisp pixel fangs along both jaw lips (2-3 fill calls total).
+  drawJawTeeth(teeth, progress, lengthPx, bodyColor, accentColor) {
+    if (!teeth.length || lengthPx < 2) return;
+    const { ctx } = this;
+    const steps = lengthPx >= 8.5 ? 3 : lengthPx >= 4.5 ? 2 : 1;
+
+    // Pass 1: crisp 1px dark ink outline behind every stepped fang block.
+    ctx.fillStyle = PALETTE.ink;
+    ctx.beginPath();
+    for (let i = 0; i < teeth.length; i++) {
+      const t = teeth[i];
+      const travel = progress * Math.max(0, t.span - 4);
+      const bx = t.x + t.nx * travel, by = t.y + t.ny * travel;
+      // Sleek tapered fang: 6x6 -> 4x4 -> 2x2 body (8x8? no, 6x6 -> 5x5 -> 4x4 ink outline!)
+      const x0 = Math.round(bx / 2) * 2, y0 = Math.round(by / 2) * 2;
+      ctx.rect(x0 - 3, y0 - 3, 6, 6);
+      if (steps >= 2) {
+        const d1 = lengthPx * 0.45;
+        const x1 = Math.round((bx + t.nx * d1) / 2) * 2, y1 = Math.round((by + t.ny * d1) / 2) * 2;
+        ctx.rect(x1 - 3, y1 - 3, 6, 6);
+      }
+      if (steps >= 3) {
+        const d2 = lengthPx * 0.85;
+        const x2 = Math.round((bx + t.nx * d2) / 2) * 2, y2 = Math.round((by + t.ny * d2) / 2) * 2;
+        ctx.rect(x2 - 2, y2 - 2, 4, 4);
+      }
+    }
+    ctx.fill();
+
+    // Pass 2: cream-white pixel fang bodies tapering sharply inward.
+    ctx.fillStyle = bodyColor;
+    ctx.beginPath();
+    for (let i = 0; i < teeth.length; i++) {
+      const t = teeth[i];
+      const travel = progress * Math.max(0, t.span - 4);
+      const bx = t.x + t.nx * travel, by = t.y + t.ny * travel;
+      const x0 = Math.round(bx / 2) * 2, y0 = Math.round(by / 2) * 2;
+      ctx.rect(x0 - 2, y0 - 2, 4, 4);
+      if (steps >= 2) {
+        const d1 = lengthPx * 0.45;
+        const x1 = Math.round((bx + t.nx * d1) / 2) * 2, y1 = Math.round((by + t.ny * d1) / 2) * 2;
+        ctx.rect(x1 - 2, y1 - 2, 4, 4);
+      }
+      if (steps >= 3 && !accentColor) {
+        const d2 = lengthPx * 0.85;
+        const x2 = Math.round((bx + t.nx * d2) / 2) * 2, y2 = Math.round((by + t.ny * d2) / 2) * 2;
+        ctx.rect(x2 - 1, y2 - 1, 2, 2);
+      }
+    }
+    ctx.fill();
+
+    // Optional crisp tier-colored glint on fang tips.
+    if (accentColor && steps >= 3) {
+      ctx.fillStyle = accentColor;
+      ctx.beginPath();
+      for (let i = 0; i < teeth.length; i++) {
+        const t = teeth[i];
+        const travel = progress * Math.max(0, t.span - 4);
+        const bx = t.x + t.nx * travel, by = t.y + t.ny * travel;
+        const d2 = lengthPx * 0.85;
+        const x2 = Math.round((bx + t.nx * d2) / 2) * 2, y2 = Math.round((by + t.ny * d2) / 2) * 2;
+        ctx.rect(x2 - 1, y2 - 1, 2, 2);
+      }
+      ctx.fill();
+    }
+  }
+
+  // ---------- 4. TIDAL WAVE (epic): rising swell bands + curling crest + foaming roll ----------
+  drawWave(dz, d, tick) {
+    const { ctx } = this;
+    const { n, xs, ys, at, norm, flags, hashes, runs, maxAt } = d;
+    const { phase, charge, sweep, recede } = dz;
+    const age = tick - dz.start;
+    const tell = phase === 'tell', receding = phase === 'recover';
+    const accent = TIER_COLOR.epic;
+
+    if (receding) {
+      // Ebbing tide with receding sea-foam edge.
+      ctx.fillStyle = PALETTE.purple;
+      ctx.globalAlpha = 0.28 * recede;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (norm[m] <= recede) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+      ctx.globalAlpha = Math.min(1, recede * 1.3);
+      ctx.fillStyle = PALETTE.purpleCrest;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (norm[m] <= recede && norm[m] > recede - 0.07) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+      ctx.fillStyle = PALETTE.wall;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        if (norm[m] <= recede && norm[m] > recede - 0.05 && (hashes[m] & 3) === 0) ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+      ctx.fill();
+      return;
+    }
+
+    if (tell) {
+      const hot = charge > 0.67;
+      // Layer 1: full lethal zone wash (honest danger across the full 108px reach).
+      ctx.fillStyle = PALETTE.purple;
+      ctx.globalAlpha = 0.14 + charge * 0.12;
+      this.fillRuns(runs);
+
+      // Layer 2 & 3: rising darkening swell bands pushing outward from the flood.
+      const band1 = 0.20 + charge * 0.52;
+      const band2 = charge * 0.42;
+      ctx.globalAlpha = 0.14 + charge * 0.10;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (norm[m] < band1) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+
+      if (band2 > 0.04) {
+        ctx.globalAlpha = 0.18 + charge * 0.10;
+        ctx.beginPath();
+        for (let m = 0; m < n; m++) if (norm[m] < band2) ctx.rect(xs[m], ys[m], TILE, TILE);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // Rolling contour wave-ripples marching steadily toward the far edge.
+      const scroll = age * (hot ? 0.024 : 0.014);
+      ctx.fillStyle = PALETTE.purpleEdge;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        const w = ((norm[m] * 3.5 - scroll) % 1 + 1) % 1;
+        if (w < 0.095) ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+      ctx.fill();
+
+      // Far-edge crest line with curling wave-lip!
+      ctx.fillStyle = PALETTE.purpleEdge;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        if ((flags[m] & ATK_EDGE_FAR) || norm[m] > 0.90) ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+      ctx.fill();
+
+      // Outer crest highlight + inward curling wave-hooks along the far lip.
+      ctx.fillStyle = hot ? accent : PALETTE.purpleCrest;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        const isFarLip = (flags[m] & ATK_EDGE_FAR) || norm[m] > 0.94;
+        const isCurl = norm[m] > 0.84 && norm[m] <= 0.94 && ((hashes[m] + (age >> 3)) & 7) < (hot ? 3 : 2);
+        if (isFarLip || isCurl) ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+      ctx.fill();
+
+      // Crisp whitecap curl pixels building cleanly along the far crest lip.
+      ctx.fillStyle = PALETTE.wall;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        const farCurl = norm[m] > 0.88 && ((flags[m] & ATK_EDGE_FAR) || norm[m] > 0.93) && ((hashes[m] & 3) < (hot ? 2 : 1));
+        if (farCurl) ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+      ctx.fill();
+      return;
+    }
+
+    // Strike: massive foaming wall of purple rolling forward across the hall!
+    const crashed = sweep > maxAt;
+    // Unhit floor ahead of the wave still shows shaded danger + far stop crest.
+    if (!crashed) {
+      ctx.fillStyle = PALETTE.purple;
+      ctx.globalAlpha = 0.24;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (at[m] > sweep) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = PALETTE.purpleEdge;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (at[m] > sweep && (flags[m] & ATK_EDGE_FAR)) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+    }
+
+    // Solid deluge body behind the breaking wave wall.
+    ctx.fillStyle = PALETTE.purple;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) if (at[m] <= sweep - 0.16) ctx.rect(xs[m], ys[m], TILE, TILE);
+    ctx.fill();
+
+    // Deep turbulent trough streaks inside the solid body.
+    ctx.fillStyle = PALETTE.ink;
+    ctx.globalAlpha = 0.22;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) {
+      if (at[m] > sweep - 0.18) continue;
+      const trough = (((norm[m] * 5 - age * 0.04) % 1) + 1) % 1;
+      if (trough < 0.14 && (hashes[m] & 1) === 0) ctx.rect(xs[m], ys[m], TILE, TILE);
+    }
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // Thick rising wave wall (purpleEdge).
+    ctx.fillStyle = PALETTE.purpleEdge;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) {
+      const lag = sweep - at[m];
+      if (lag >= 0.065 && lag < 0.175) ctx.rect(xs[m], ys[m], TILE, TILE);
+      else if (crashed && norm[m] > 0.80 && norm[m] <= 0.90) ctx.rect(xs[m], ys[m], TILE, TILE);
+    }
+    ctx.fill();
+
+    // Thick breaking crest (purpleCrest).
+    ctx.fillStyle = PALETTE.purpleCrest;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) {
+      const lag = sweep - at[m];
+      if ((lag >= 0 && lag < 0.065) || (crashed && norm[m] > 0.90)) ctx.rect(xs[m], ys[m], TILE, TILE);
+    }
+    ctx.fill();
+
+    // Epic-violet spray & inner crest highlights.
+    const churn = (age >> 1) & 15;
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) {
+      const lag = sweep - at[m];
+      const h = (hashes[m] + churn * 17) & 15;
+      if (lag >= 0.025 && lag < 0.11 && h < 5) ctx.rect(xs[m], ys[m], TILE, TILE);
+      else if (crashed && norm[m] > 0.86 && h < 5) ctx.rect(xs[m], ys[m], TILE, TILE);
+    }
+    ctx.fill();
+
+    // Crisp cream-white FOAM pixels on the breaking crest + trailing flecks + forward spray!
+    ctx.fillStyle = PALETTE.wall;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) {
+      const lag = sweep - at[m];
+      const h = (hashes[m] + churn * 31) & 15;
+      if (lag >= 0 && lag < 0.042 && h < 10) {
+        ctx.rect(xs[m], ys[m], TILE, TILE);
+      } else if (lag >= 0.042 && lag < 0.16 && h < 2) {
+        ctx.rect(xs[m], ys[m], TILE, TILE);
+      } else if (!crashed && lag < 0 && lag > -0.055 && h < 2) {
+        // Forward spray strictly on lethal tiles ahead of the crest.
+        ctx.rect(xs[m] + 1, ys[m] + 1, 2, 2);
+      } else if (crashed && norm[m] > 0.91 && h < 8) {
+        ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+    }
+    ctx.fill();
+  }
+
+  // ---------- 5. ERUPTION (legendary): radiating cracks + pulsing vent + burst ring + debris ----------
+  drawEruption(dz, d, tick) {
+    const { ctx } = this;
+    const { n, xs, ys, at, norm, flags, hashes, runs, cx, cy, range, cracks, debris, droplets, maxAt } = d;
+    const { phase, charge, sweep, recede } = dz;
+    const age = tick - dz.start;
+    const tell = phase === 'tell', receding = phase === 'recover';
+    const gold = TIER_COLOR.legendary;
+
+    if (receding) {
+      // Cooling blast pool breaks up jaggedly toward the vent as recede drops 1 -> 0.
+      ctx.fillStyle = PALETTE.purple;
+      ctx.globalAlpha = 0.30 * recede;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        const jitter = (hashes[m] / 255) * 0.22;
+        if (norm[m] <= recede + 0.05 - jitter) ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+      ctx.fill();
+
+      // Fading dark fissure cracks.
+      ctx.fillStyle = PALETTE.ink;
+      ctx.globalAlpha = 0.50 * recede;
+      ctx.beginPath();
+      for (let c = 0; c < cracks.length; c++) {
+        if (cracks[c].rn <= recede + 0.2) ctx.rect(cracks[c].x, cracks[c].y, TILE, TILE);
+      }
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
+      // Falling droplets raining back onto the disc (clean pixel drops, no racer-like boxes).
+      const fallT = 1 - recede; // 0 -> 1
+      for (let pass = 0; pass < 3; pass++) {
+        ctx.fillStyle = pass === 0 ? PALETTE.purple : pass === 1 ? PALETTE.purpleCrest : gold;
+        ctx.beginPath();
+        for (let i = 0; i < droplets.length; i++) {
+          const p = droplets[i];
+          if (p.tone !== pass) continue;
+          const u = clamp01((fallT - p.phase) / (1 - p.phase));
+          const curY = Math.round((p.y - p.drop * (1 - u * u)) / 2) * 2;
+          if (u > 0.84) {
+            // Tiny landing splash pixel pair.
+            ctx.rect(p.x - 2, p.y, 4, 2);
+          } else {
+            // Tapered pixel droplet: 4x4 drop + 2x2 trailing tail above.
+            ctx.rect(p.x - 2, curY - 2, 4, 4);
+            ctx.rect(p.x - 1, curY - 4, 2, 2);
+          }
+        }
+        ctx.fill();
+      }
+      return;
+    }
+
+    if (tell) {
+      const hot = charge > 0.65;
+      // Honest danger disc wash.
+      ctx.fillStyle = PALETTE.purple;
+      ctx.globalAlpha = 0.14 + charge * 0.20;
+      this.fillRuns(runs);
+      ctx.globalAlpha = 1;
+
+      // Stepped outer perimeter: dotted early, locking solid in the final third.
+      ctx.fillStyle = PALETTE.purpleEdge;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        if (!(flags[m] & ATK_EDGE_OPEN)) continue;
+        if (hot || ((hashes[m] + (age >> 3)) & 1) === 0) ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+      ctx.fill();
+
+      // Final-third gold perimeter ticks at crisp cardinal/diagonal beats.
+      if (hot) {
+        ctx.fillStyle = ((age >> 2) & 1) === 0 ? gold : PALETTE.purpleCrest;
+        ctx.beginPath();
+        for (let m = 0; m < n; m++) {
+          if ((flags[m] & ATK_EDGE_OPEN) && (hashes[m] & 7) === 0) ctx.rect(xs[m], ys[m], TILE, TILE);
+        }
+        ctx.fill();
+      }
+
+      // Pixel cracks radiate from the vent centre and grow outward with `charge`.
+      const crackReach = 0.16 + ease(charge) * 0.86;
+      const magmaReach = Math.max(0, (charge - 0.22) * 1.15);
+
+      ctx.fillStyle = PALETTE.ink;
+      ctx.beginPath();
+      for (let c = 0; c < cracks.length; c++) {
+        const cr = cracks[c];
+        if (cr.rn <= crackReach) ctx.rect(cr.x, cr.y, TILE, TILE);
+      }
+      ctx.fill();
+
+      // Inner pressurized violet & molten gold veins seeping steadily outward along cracks.
+      if (magmaReach > 0.05) {
+        ctx.fillStyle = PALETTE.purpleCrest;
+        ctx.beginPath();
+        for (let c = 0; c < cracks.length; c++) {
+          const cr = cracks[c];
+          if (cr.rn <= crackReach * magmaReach) ctx.rect(cr.x + 1, cr.y + 1, 2, 2);
+        }
+        ctx.fill();
+      }
+      if (charge > 0.48) {
+        const goldReach = (charge - 0.42) * 1.15 + (hot ? 0.12 * Math.sin(age * 0.34) : 0);
+        ctx.fillStyle = gold;
+        ctx.beginPath();
+        for (let c = 0; c < cracks.length; c++) {
+          const cr = cracks[c];
+          if (cr.main && cr.rn <= goldReach) ctx.rect(cr.x + 1, cr.y + 1, 2, 2);
+        }
+        ctx.fill();
+      }
+
+      // Pulsing octagonal pixel caldera/vent at (cx, cy).
+      const pulseSpeed = hot ? 0.34 : 0.15;
+      const pulse = 0.5 + 0.5 * Math.sin(age * pulseSpeed);
+      const outerR = Math.round((10 + charge * 6 + pulse * 3) / 2) * 2;
+      const midR = Math.max(4, outerR - 4);
+      const innerR = Math.round((4 + charge * 4 + pulse * 2) / 2) * 2;
+      const drawOct = (r) => {
+        const cut = r >= 10 ? 4 : 2;
+        ctx.fillRect(cx - r, cy - r + cut, r * 2, (r - cut) * 2);
+        ctx.fillRect(cx - r + cut, cy - r, (r - cut) * 2, r * 2);
+      };
+
+      ctx.fillStyle = PALETTE.ink;
+      drawOct(outerR);
+      ctx.fillStyle = PALETTE.purple;
+      drawOct(outerR - 2);
+      ctx.fillStyle = PALETTE.purpleEdge;
+      drawOct(midR);
+      ctx.fillStyle = hot ? gold : PALETTE.purpleCrest;
+      drawOct(innerR);
+      if (pulse > 0.35 || hot) {
+        const coreR = Math.max(2, innerR - 2);
+        ctx.fillStyle = hot ? PALETTE.wall : gold;
+        ctx.fillRect(cx - coreR, cy - coreR, coreR * 2, coreR * 2);
+      }
+      return;
+    }
+
+    // Strike: explosive burst ring expands outward with `sweep` + chunky flying debris!
+    const expanded = sweep > maxAt;
+    if (!expanded) {
+      // Unhit outer disc still reads as lethal (with its cracks) until the burst ring swallows it.
+      ctx.fillStyle = PALETTE.purple;
+      ctx.globalAlpha = 0.24;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (at[m] > sweep) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+      ctx.fillStyle = PALETTE.ink;
+      ctx.globalAlpha = 0.55;
+      ctx.beginPath();
+      for (let c = 0; c < cracks.length; c++) {
+        const cr = cracks[c];
+        if (cr.rn * maxAt > sweep) ctx.rect(cr.x, cr.y, TILE, TILE);
+      }
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = PALETTE.purpleEdge;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) if (at[m] > sweep && (flags[m] & ATK_EDGE_OPEN)) ctx.rect(xs[m], ys[m], TILE, TILE);
+      ctx.fill();
+    }
+
+    // Solid dark purple blast interior.
+    ctx.fillStyle = PALETTE.purple;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) if (at[m] <= sweep) ctx.rect(xs[m], ys[m], TILE, TILE);
+    ctx.fill();
+
+    // Churning concentric shockwaves + outer perimeter after the burst reaches the edge.
+    const shockPhase = expanded ? ((sweep - maxAt) / (1 - maxAt)) : 0;
+    const ripple = (shockPhase * 2.2) % 1;
+    ctx.fillStyle = PALETTE.purpleEdge;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) {
+      if (at[m] > sweep) continue;
+      const lag = sweep - at[m];
+      const isCollar = lag >= 0.06 && lag < 0.14;
+      const isAfterRipple = expanded && Math.abs(norm[m] - ripple) < 0.10;
+      if (isCollar || isAfterRipple || (flags[m] & ATK_EDGE_OPEN)) ctx.rect(xs[m], ys[m], TILE, TILE);
+    }
+    ctx.fill();
+
+    // Glowing cracks burning through the erupted pool.
+    ctx.fillStyle = PALETTE.purpleCrest;
+    ctx.beginPath();
+    for (let c = 0; c < cracks.length; c++) {
+      const cr = cracks[c];
+      if (cr.rn * maxAt <= sweep) ctx.rect(cr.x + 1, cr.y + 1, 2, 2);
+    }
+    ctx.fill();
+
+    // Blazing expanding burst ring (purpleCrest + gold sparks + crisp cream leading rim).
+    const ringActive = sweep <= maxAt + 0.16;
+    ctx.fillStyle = PALETTE.purpleCrest;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) {
+      if (at[m] > sweep) continue;
+      const lag = sweep - at[m];
+      if ((ringActive && lag < 0.075) || (expanded && norm[m] > 0.88 && sweep < maxAt + 0.30)) {
+        ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+    }
+    ctx.fill();
+
+    // Legendary gold sparks embedded along the burst ring & rim.
+    ctx.fillStyle = gold;
+    ctx.beginPath();
+    for (let m = 0; m < n; m++) {
+      if (at[m] > sweep) continue;
+      const lag = sweep - at[m];
+      const onRing = ringActive && lag < 0.055 && (hashes[m] & 3) === 0;
+      const onRim = expanded && (flags[m] & ATK_EDGE_OPEN) && ((hashes[m] + (age >> 2)) & 3) === 0;
+      if (onRing || onRim) ctx.rect(xs[m], ys[m], TILE, TILE);
+    }
+    ctx.fill();
+
+    if (ringActive) {
+      ctx.fillStyle = PALETTE.wall;
+      ctx.beginPath();
+      for (let m = 0; m < n; m++) {
+        const lag = sweep - at[m];
+        if (lag >= 0 && lag < 0.028 && (hashes[m] & 1) === 0) ctx.rect(xs[m], ys[m], TILE, TILE);
+      }
+      ctx.fill();
+    }
+
+    // Blazing caldera core at the vent.
+    const ventR = expanded ? Math.round((12 - shockPhase * 4) / 2) * 2 : 14;
+    ctx.fillStyle = PALETTE.purpleCrest;
+    ctx.fillRect(cx - ventR, cy - ventR, ventR * 2, ventR * 2);
+    const goldR = Math.max(4, ventR - 4);
+    ctx.fillStyle = gold;
+    ctx.fillRect(cx - goldR, cy - goldR, goldR * 2, goldR * 2);
+    const hotR = Math.max(2, goldR - 2);
+    ctx.fillStyle = PALETTE.wall;
+    ctx.fillRect(cx - hotR, cy - hotR, hotR * 2, hotR * 2);
+
+    // Chunky flying pixel debris erupting from the vent (flat house-style clods, never racer-like).
+    ctx.fillStyle = PALETTE.ink;
+    ctx.globalAlpha = 0.30;
+    ctx.beginPath();
+    for (let i = 0; i < debris.length; i++) {
+      const p = debris[i];
+      const u = (sweep - p.delay) / (1 - p.delay);
+      if (u <= 0 || u >= 0.96) continue;
+      const r = 10 + ease(u) * p.distOut;
+      const gx = Math.round((cx + Math.cos(p.ang) * r) / 2) * 2;
+      const gy = Math.round((cy + Math.sin(p.ang) * r) / 2) * 2;
+      ctx.rect(gx - (p.size >> 1), gy, p.size, 2);
+    }
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // Debris chunky bodies by tone (purple clods, crest chunks, cream chips, tiny gold embers).
+    const tones = [PALETTE.purple, PALETTE.purpleCrest, PALETTE.wall, gold];
+    for (let t = 0; t < 4; t++) {
+      ctx.fillStyle = tones[t];
+      ctx.beginPath();
+      for (let i = 0; i < debris.length; i++) {
+        const p = debris[i];
+        if (p.tone !== t) continue;
+        const u = (sweep - p.delay) / (1 - p.delay);
+        if (u <= 0 || u >= 0.96) continue;
+        const r = 10 + ease(u) * p.distOut;
+        const z = 4 * u * (1 - u) * p.arcH;
+        const px = Math.round((cx + Math.cos(p.ang) * r) / 2) * 2;
+        const py = Math.round((cy + Math.sin(p.ang) * r - z) / 2) * 2;
+        const sz = t === 3 ? 4 : p.size;
+        ctx.rect(px - (sz >> 1), py - (sz >> 1), sz, sz);
+      }
+      ctx.fill();
+    }
+  }
+
   // Stepped purple. In a tell the shaded floor and the solid line show exactly
   // how far the lunge will go (the committed endpoint, not a hitbox).
   drawDanger(sim, vis, main) {
@@ -305,7 +1543,9 @@ export class Renderer {
     drawRuns(-Infinity, d - band);
     ctx.fillStyle = PALETTE.purpleEdge;
     drawRuns(d - band, d);
-    if (tell || surge) {
+    if (dz.spec && (tell || dz.phase === 'strike' || dz.phase === 'recover')) {
+      this.drawAttack(dz, sim.tick);
+    } else if (tell || surge) {
       // Shade the floor it is about to take (darker as the tell charges), then
       // a solid stepped line where it stops. 6 px keeps diagonal lines unbroken.
       ctx.globalAlpha = surge ? 0.32 : 0.1 + Math.floor(dz.charge * 3) * 0.08;
@@ -685,18 +1925,62 @@ export class Renderer {
     if (sim && view.hud) this.drawHudStrip(sim);
     // The leader camera can leave the whole front off screen, even in a tell.
     const dz = sim?.danger;
-    if (dz && !sim.ended && (dz.phase === 'tell' || dz.phase === 'surge')) {
+    if (dz && !sim.ended && (dz.phase === 'tell' || dz.phase === 'surge' || dz.phase === 'strike')) {
       const { ctx } = this;
-      const charge = dz.phase === 'surge' ? 1 : dz.charge;
+      const isStrike = dz.phase === 'strike' || dz.phase === 'surge';
+      const charge = dz.phase === 'tell' ? dz.charge : 1;
+      const tier = dz.spec?.tier || 'common';
+      const tierColor = TIER_COLOR[tier];
+      const rank = TIER_RANK[tier] || 0;
+      const hot = charge >= 0.67 || isStrike;
       const x = VIEW_W / 2;
+      const half = dz.spec ? 80 : 48;
+      const top = 39, h = 24;
+
+      // Crisp dark backing frame so the pill lifts cleanly off the void HUD strip.
+      ctx.fillStyle = PALETTE.ink;
+      ctx.fillRect(x - half - 1, top - 1, half * 2 + 2, h + 2);
       ctx.fillStyle = PALETTE.purple;
-      ctx.fillRect(x - 48, 39, 96, 24);
-      ctx.fillStyle = PALETTE.purpleEdge;
-      ctx.fillRect(x - 48, 39, 96 * charge, 24);
-      this.text('SURGE', x, 51, { size: 16, align: 'center', spacing: 1 });
+      ctx.fillRect(x - half, top, half * 2, h);
+
+      // Charge fill (advances during tell; locks solid and bright during strike).
+      const fillW = Math.round(half * 2 * charge);
+      ctx.fillStyle = isStrike ? PALETTE.purpleEdge : PALETTE.purpleEdge;
+      ctx.fillRect(x - half, top, fillW, h);
+      if (!isStrike && fillW > 2 && fillW < half * 2) {
+        ctx.fillStyle = hot ? tierColor : PALETTE.purpleCrest;
+        ctx.fillRect(x - half + fillW - 2, top, 2, h);
+      }
+
+      // Rarity framing: subtle bottom bar on common/uncommon, full crisp border on rare+.
+      ctx.fillStyle = hot ? tierColor : PALETTE.purpleCrest;
+      ctx.fillRect(x - half, top + h - 2, half * 2, 2);
+      if (rank >= 2 || isStrike) {
+        const frameCol = isStrike && dz.sweep < 0.22 ? PALETTE.wall : tierColor;
+        ctx.fillStyle = frameCol;
+        ctx.fillRect(x - half, top, half * 2, 2);
+        ctx.fillRect(x - half, top, 2, h);
+        ctx.fillRect(x + half - 2, top, 2, h);
+      }
+
+      // Three charge ticks on each side (clear of even "TIDAL WAVE").
       for (let i = 0; i < 3; i++) {
-        ctx.fillStyle = charge >= i / 3 ? PALETTE.wall : PALETTE.purpleEdge;
-        for (const side of [-1, 1]) ctx.fillRect(x + side * (40 - i * 6) - 2, 47, 4, 8);
+        const lit = isStrike || charge >= i / 3;
+        if (!lit) ctx.globalAlpha = 0.32;
+        ctx.fillStyle = !lit ? PALETTE.purpleCrest : hot ? tierColor : PALETTE.wall;
+        for (const side of [-1, 1]) ctx.fillRect(x + side * (half - 9 - i * 6) - 2, top + 8, 4, 8);
+        if (!lit) ctx.globalAlpha = 1;
+      }
+
+      this.text(dz.spec ? dz.spec.name.toUpperCase() : 'SURGE', x, top + 12, {
+        size: 16, align: 'center', spacing: 1, outline: 2.5,
+        color: isStrike ? PALETTE.wall : PALETTE.text,
+      });
+
+      if (dz.spec && view.textOverlays) {
+        const { name } = dz.spec;
+        this.richText([[`PURPLE: ${name.toUpperCase()}  `, PALETTE.text], [tier.toUpperCase(), tierColor]],
+          x, 130, { size: 21 });
       }
     }
     if (pres) this.drawPresentation(frame);

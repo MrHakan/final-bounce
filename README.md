@@ -61,7 +61,7 @@ GENERATE → WATCH → (REPLAY) → RENDER → DOWNLOAD → NEW SEED
 ```
 
 1. Choose 4–8 racers and a map size under **Race setup**. Enter a seed and press **Build course**, or press **Random seed** / **New seed**. The page URL updates to
-   `?seed=…&preset=…&p=1` for a new race, so the address bar is always a share link.
+   `?seed=…&preset=…&p=2` for a new race, so the address bar is always a share link.
 2. **Play** starts the race at once, with a short title over the first seconds
    ("WHO ESCAPES THE FLOOD?" and a line explaining the bricks). A slow-motion
    moment when someone finishes is followed by the result card (~1.8 s). The old
@@ -82,7 +82,7 @@ GENERATE → WATCH → (REPLAY) → RENDER → DOWNLOAD → NEW SEED
 | Transport | Play / Pause, Restart, Replay, New seed, Close cam toggle, speed ¼× ½× 1× 2× 4× 8× (8× is for testing; exports always use exact 1× time) |
 | Seed & course | world seed, Build course, Random seed, Copy seed, Copy link, preset, racers, map size |
 | Interesting race | minimum score, maximum candidates, Generate interesting race |
-| Race settings | difficulty (Easy/Normal/Hard/Chaos), race mode (First wins / Survivors finish), map complexity, barrier density, map length, final wall HP, purple pursuit (Alive / Classic), purple speed, contestant speed, course pull, blade kills, blade on/off, reject bad races |
+| Race settings | difficulty (Easy/Normal/Hard/Chaos), race mode (First wins / Survivors finish), map complexity, barrier density, map length, final wall HP, purple pursuit (Hunter / Alive / Classic), purple speed, contestant speed, course pull, blade kills, blade on/off, reject bad races |
 | View | camera (Auto/Static/Follow pack/Follow leader), close camera, particles, trails, camera shake, text overlays, talk (Full/Last words only/Off), HUD, title over the start, intro card, countdown, death markers, safe-area guide, debug view, end text |
 | Sound | master, effects and music volume, mute, test sound |
 | Export video | frame rate (60/30), quality, format (only formats this browser can encode), Render video, Cancel, Auto: find race + render, Batch, Download, Copy caption, Convert to MP4 (only when the file is WebM), Live capture |
@@ -167,9 +167,10 @@ New random seeds are unsigned 64-bit values drawn with Web Crypto and displayed 
 
 A race is fully defined by **seed + race settings**. The settings under *Race
 settings* are part of the replay key and are written into share links
-(`?seed=7D92A1&preset=chaos&d=hard&p=1&w=0`). `p=1` selects **Alive**, the
-default for new races and presets. A link with a seed but no `p` uses **Classic**
-so old races still replay. Settings under *View* and *Sound* are presentation only.
+(`?seed=7D92A1&preset=chaos&d=hard&p=2&w=0`). `p=2` selects **Hunter**, the
+default for new races and presets, and `p=1` selects **Alive**. A link with a seed
+but no `p` uses **Classic** so old races still replay. Alive and Classic links
+replay exactly as before Hunter. Settings under *View* and *Sound* are presentation only.
 
 Share links use the settings of the loaded race. Apply edits under *Race settings*
 before sharing them. With *Reject bad races* off, generation keeps the first
@@ -252,6 +253,30 @@ differently in another browser family.
   covers at most 36 px (less at low speed caps). It cannot take out the last
   racer. Warnings are at least 5 s apart. At 16 course px from the first
   checkerboard tile, the front backs off 36 px to leave room at the last bend.
+  **Hunter** is Alive with five attacks instead of one lunge. Each attack
+  marks the exact tiles it will take on the floor, waits, then sweeps them.
+  A racer on a marked tile when the sweep reaches it dies. The rarer the
+  attack, the longer the warning and the deadlier the strike:
+
+  | Attack | Tier | Odds | Warning | What it takes |
+  | --- | --- | ---: | ---: | --- |
+  | Lunge | common | 60% | 0.75 s | the floor up to 36 px ahead |
+  | Lash | uncommon | 25% | 0.85 s | a tentacle along the route through the last racer, 92 px |
+  | Jaws | rare | 10% | 1.0 s | a ring 16–84 px ahead that closes from both edges |
+  | Tidal wave | epic | 4% | 1.2 s | everything up to 108 px ahead |
+  | Eruption | legendary | 1% | 1.4 s | a 72 px circle about 88 px ahead of the middle racer, in its hall |
+
+  The first 3 s after the stalls open allow only Lunge and Lash. At most one
+  Eruption per race. Attacks stay 16 px clear of the finish, cannot kill the
+  last racer, and are 5–10 s apart (longer after rarer ones). No blade kills
+  while the stalls are locked or a warning is up. The HUD names the attack and
+  its tier. A strike cut short (one racer left, a winner) still recedes.
+
+  In 300 medium races (seeds `ATK…`), attacks fired 60 / 24 / 10 / 5 / 1% of
+  the time; a Lash killed about half the time, Jaws, Tidal wave and Eruption
+  nearly always. Hunter averages 2.3 deaths and 1.7 survivors per race (Alive:
+  1.6 and 2.4) and scores 67 against Alive's 73, mostly because fewer racers
+  reach the late halls.
   The purple is **solid**: touching it bounces a racer and shoves it **along the
   normal of the purple's own front** (the gradient of its distance field), never
   along the course flow, which points sideways inside a lane. The gap is sampled
@@ -368,6 +393,13 @@ an app. Everything on the canvas has a gameplay job:
   so pause, slow motion and export look the same. They narrow as the edge
   thickens. A rising note and the `SURGE` meter warn of the lunge
   even when the front is off screen. No glow, gradients or fog.
+  In Hunter, each attack has its own shape, built once per attack and drawn
+  from race time only. Lunge shades the floor up to a stop line. Lash is a
+  tentacle creeping along the route, then whipping out. Jaws grows two rows of
+  teeth that snap shut. The Tidal wave swells in bands under a curling, foaming
+  crest. The Eruption cracks the floor around a pulsing vent, bursts outward in
+  a ring with flying debris, and rains back down. The HUD meter names the
+  attack, framed in the tier colour from rare up.
 - **Blocks**: colour barriers are solid blocks with a dark outline and simple
   brick joints. Grey final blocks are blue-grey and show damage through cracks, chipped
   corners and darkening. There are no health bars.
@@ -549,6 +581,7 @@ The tests check:
 - old links replay Classic, new links preserve the pursuit setting
 - Alive waits for the stalls, warns before a surge, stays within its marked
   reach and leaves the finish clear
+- Hunter is frame-rate independent and scores rarer escapes and kills higher
 - racers cannot pass through a thin wall even at 6× speed
 - colour bricks break only for their colour and still bounce the racer; grey blocks
   accept every colour; orphaned colour bricks turn neutral

@@ -116,16 +116,28 @@ export const TESTS = [
     }
     return true;
   }],
-  ['purple defaults to Alive but old seeded links stay Classic', () => {
+  ['purple defaults to Hunter and old seeded links keep their modes', () => {
     const mode = (query) => {
       const { preset, overrides } = parseQuery(query);
       return resolveRaceConfig(preset, overrides).purple;
     };
-    if (mode('') !== 'alive' || mode('?preset=short') !== 'alive') return 'fresh race not Alive';
+    if (mode('') !== 'hunter' || mode('?preset=short') !== 'hunter') return 'fresh race not Hunter';
     if (mode('?seed=ABC123&preset=medium') !== 'classic' || mode('?seed=ABC123') !== 'classic') return 'legacy replay changed';
-    for (const purple of ['classic', 'alive']) {
+    for (const [purple, p] of [['classic', null], ['alive', '1'], ['hunter', '2']]) {
       const link = buildQuery('ABC123', 'medium', resolveRaceConfig('medium', { purple }));
-      if (mode(link) !== purple || link.includes('&p=1') !== (purple === 'alive')) return link;
+      if (mode(link) !== purple || new URLSearchParams(link).get('p') !== p) return link;
+    }
+    return true;
+  }],
+  ['Alive replays are unchanged by Hunter (bece98d)', () => {
+    for (const [seed, preset, expected] of [
+      ['ABC123', 'medium', ['blue', 3893, ['blue', 'red'], [14.4, null, 8.8, null]]],
+      ['FPS001', 'short', ['blue', 3202, ['blue'], [null, 14.475, null, 14.7]]],
+      ['XL-STUDIO', 'expedition', ['orange', 13326, ['orange'], [26.95, 52.78333333333333, 26.041666666666668, null, 44.891666666666666, 26.441666666666666]]],
+    ]) {
+      const r = generateLevel(seed, resolveRaceConfig(preset, { purple: 'alive' })).result;
+      const actual = [r.winner, r.endTick, r.finishOrder, r.contestants.map((c) => c.deathTime)];
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) return `${seed}: ${JSON.stringify(actual)}`;
     }
     return true;
   }],
@@ -240,7 +252,7 @@ export const TESTS = [
   }],
   ['Last words: skip clusters, cap at two, stop at first win only in First wins', () => {
     const game = new Game({ getContext: () => null }, new EventBus());
-    const gen = generateLevel('LW11', resolveRaceConfig('short'));
+    const gen = generateLevel('LW11', resolveRaceConfig('short', { purple: 'alive' }));
     game.loadGenerated(gen);
     const ids = () => game.moments.map((m) => m.id).join(',');
     if (ids() !== 'yellow,red') return 'second death four ticks later got a bubble';
@@ -255,7 +267,7 @@ export const TESTS = [
   }],
   ['Last words: same race, readable bubbles and babble at 30, 59.94 and 144 fps', () => {
     const game = new Game({ getContext: () => null }, new EventBus());
-    const gen = game.generate('LW363', resolveRaceConfig('short'));
+    const gen = game.generate('LW363', resolveRaceConfig('short', { purple: 'alive' }));
     if (game.view.talk !== 'full') return 'Full is not the default';
     const voices = [];
     bindSoundEvents(game.bus, (name, params) => {
@@ -322,7 +334,7 @@ export const TESTS = [
   }],
   ['Last words: pause and playback speeds preserve a post-finish Survivors shot', () => {
     const game = new Game({ getContext: () => null }, new EventBus());
-    const { result } = game.generate('LW54', resolveRaceConfig('short', { raceMode: 'survivors' }));
+    const { result } = game.generate('LW54', resolveRaceConfig('short', { purple: 'alive', raceMode: 'survivors' }));
     let opening, count;
     for (const speed of [0.25, 0.5, 1, 2, 4, 8]) {
       game.view.speed = speed;
@@ -349,16 +361,25 @@ export const TESTS = [
     }
     return true;
   }],
-  ['Alive purple is deterministic at 30, 59.94 and 144 fps', () => {
-    const lvl = generateLevel('FPS001', resolveRaceConfig('short', { purple: 'alive' })).level;
+  ...['alive', 'hunter'].map((purple) => [`${purple} is deterministic at 30, 59.94 and 144 fps`, () => {
+    const lvl = generateLevel('FPS001', resolveRaceConfig('short', { purple })).level;
     const run = (frameDt) => {
       const sim = new Simulation(lvl); let acc = 0; let guard = 0;
       while (!sim.ended && guard++ < 1e6) { acc += frameDt; while (acc >= DT && !sim.ended) { sim.step(); acc -= DT; } }
       return sim.result();
     };
     const a = run(1 / 30), b = run(1 / 144), c = run(1 / 59.94);
-    if (!a.log.some((e) => e.type === 'surge')) return 'race did not exercise a surge';
+    const strike = purple === 'alive' ? 'surge' : 'attack';
+    if (!a.log.some((e) => e.type === strike)) return `race did not exercise ${strike}`;
     return (JSON.stringify(a) === JSON.stringify(b) && JSON.stringify(a) === JSON.stringify(c)) || 'results depend on frame dt';
+  }]),
+  ['Hunter rewards rarer escapes and kills, not warnings', () => {
+    const cfg = resolveRaceConfig('medium');
+    const { level, result } = generateLevel('SCORE', cfg);
+    const parts = (tier, type) => evaluateRace({ ...result, log: [{ type, tier, time: 6, actor: result.winner }] }, level, cfg).parts;
+    return (parts('legendary', 'attackTell').tension === 0 &&
+      parts('rare', 'attackEscape').tension > parts('common', 'attackEscape').tension &&
+      parts('epic', 'dangerDeath').conflict > parts('uncommon', 'dangerDeath').conflict) || 'incorrect tier bonus';
   }],
   ['only a close surge escape survived for 1.5s adds tension', () => {
     const cfg = resolveRaceConfig('medium');
@@ -372,19 +393,19 @@ export const TESTS = [
       score([{ ...escape, type: 'surge' }], null) === 0) || 'incorrect escape credit';
   }],
   ['Alive purple holds below a locked eight-racer puzzle even at top speed', () => {
-    const cfg = resolveRaceConfig('chaos', { racers: 8, dangerSpeed: 1.6, contestantSpeed: 0.8, validateRace: false });
+    const cfg = resolveRaceConfig('chaos', { purple: 'alive', racers: 8, dangerSpeed: 1.6, contestantSpeed: 0.8, validateRace: false });
     const sim = runFor(new Simulation(generateLevel('80W40F', cfg).level), 10);
     return (sim.stallCols.some((col) => col.every((b) => b.alive)) && sim.danger.dist === 20 &&
       sim.aliveCount === 8 && !sim.log.some((e) => e.type === 'surgeTell')) || 'unsafe start';
   }],
   ['Alive purple backs off at the finish instead of pinning survivors in a side pocket', () => {
-    const cfg = resolveRaceConfig('medium', { validateRace: false });
+    const cfg = resolveRaceConfig('medium', { purple: 'alive', validateRace: false });
     const sim = new Simulation(generateLevel('8G8M6A', cfg).level);
     sim.runToEnd();
     return (sim.winner && sim.danger.dist <= sim.danger.limit - 36) || 'front did not release the racers';
   }],
   ['Alive purple warns before a lethal surge', () => {
-    const sim = new Simulation(generateLevel('71X7P9', resolveRaceConfig('medium')).level);
+    const sim = new Simulation(generateLevel('71X7P9', resolveRaceConfig('medium', { purple: 'alive' })).level);
     let warned = 0;
     while (!sim.ended) {
       sim.step();
@@ -397,7 +418,7 @@ export const TESTS = [
     return 'fixture did not exercise a lethal surge';
   }],
   ['Alive purple gives a full tell before a bounded surge and keeps the finish clear', () => {
-    const sim = new Simulation(generateLevel('ABC123', resolveRaceConfig('medium')).level);
+    const sim = new Simulation(generateLevel('ABC123', resolveRaceConfig('medium', { purple: 'alive' })).level);
     const d = sim.danger, f = sim.field, end = sim.level.finish;
     let tell = null, launches = 0;
     while (!sim.ended) {
