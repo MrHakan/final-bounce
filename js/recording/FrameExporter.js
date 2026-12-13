@@ -17,7 +17,7 @@
 // Same seed + same settings = the same video, frame for frame, at any speed of
 // machine. It also runs in a background tab and faster than real time.
 import { Renderer } from '../rendering/Renderer.js';
-import { extraSeconds } from '../core/LastWords.js';
+import { momentExtra } from '../core/LastWords.js';
 import { bindSoundEvents } from '../audio/SoundMap.js';
 import { OfflineMixer } from '../audio/OfflineMixer.js';
 
@@ -112,7 +112,7 @@ function waitDequeue(enc) {
 function predictFrames(game, fps) {
   const r = game.gen && game.gen.result;
   const base = r ? r.duration : 35;
-  const speech = game.moments.length * extraSeconds;
+  const speech = game.moments.reduce((sum, m) => sum + momentExtra(m), 0);
   return Math.round((base + speech + 0.35 + 1.8 + 0.5) * fps);
 }
 

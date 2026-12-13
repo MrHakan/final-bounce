@@ -141,7 +141,7 @@ export class Camera {
   // Keep tracking the pack underneath the shot so the return has no jump.
   closeUp(victim, killer, contact, k, speaker = null, pan = 0) {
     const cam = Object.create(this);
-    cam.zoom = this.zoom + (3.8 - this.zoom) * k;
+    cam.zoom = this.zoom + ((contact.zoom ?? 3.8) - this.zoom) * k;
     const threat = killer || contact;
     const blend = (origin, centre, target) =>
       (origin + centre / this.zoom) * (1 - k) + target * k - centre / cam.zoom;

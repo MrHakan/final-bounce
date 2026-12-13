@@ -6,14 +6,16 @@ import { evaluateRace } from '../generation/EntertainmentEvaluator.js';
 import { buildCourseField } from '../generation/CourseField.js';
 import { Simulation } from '../core/Simulation.js';
 import { Game } from '../core/Game.js';
-import { formatLine, planLastWords, tickSeconds } from '../core/LastWords.js';
+import { formatLine, momentExtra, planLastWords, tickSeconds } from '../core/LastWords.js';
+import { BLADE_GAP, CLOSE_GAP, findCloseCalls } from '../core/CloseCalls.js';
 import { EventBus } from '../core/EventBus.js';
 import { bindSoundEvents } from '../audio/SoundMap.js';
 import { RNG, randomSeedString, seedFromIndex } from '../core/RNG.js';
 import { buildQuery, parseQuery } from '../core/Share.js';
-import { LAYOUT, DT, CONTESTANTS, resolveRaceConfig } from '../config/presets.js';
+import { LAYOUT, DT, SIM_HZ, CONTESTANTS, resolveRaceConfig } from '../config/presets.js';
 import { PERSONAS } from '../config/personas.js';
 import { LINES, PAIRS, RELATIONS } from '../config/dialogue.js';
+import { PHEW } from '../config/phew.js';
 import { makeWall } from '../entities/Wall.js';
 import { makeBarrier } from '../entities/Barrier.js';
 import { recordingSupport } from '../recording/Recorder.js';
@@ -199,12 +201,13 @@ export const TESTS = [
       if (p.lines) return 'duplicate dialogue source';
       for (const { id: other } of CONTESTANTS) {
         const pair = id !== other;
-        const pools = pair ? PAIRS[id][other] : LINES[id];
-        const min = pair ? { blade: 2, taunt: 2, react: 1 } : { danger: 16, blade: 12, taunt: 12, react: 12, close: 8 };
+        const pools = pair ? PAIRS[id][other] : { ...LINES[id], ...PHEW[id] };
+        const min = pair ? { blade: 2, taunt: 2, react: 1 }
+          : { danger: 16, blade: 12, taunt: 12, react: 12, close: 8, phew: 12, big: 6, dodge: 10 };
         for (const [pool, n] of Object.entries(min)) {
           if (pools[pool].length < n) return `${id}: ${pool} pool size`;
           for (const line of pools[pool]) {
-            const token = !pair && { blade: '{killer}', taunt: '{victim}', react: '{victim}' }[pool];
+            const token = !pair && { blade: '{killer}', dodge: '{killer}', taunt: '{victim}', react: '{victim}' }[pool];
             const raw = token ? line.replaceAll(token, 'YELLOW') : line;
             const expected = p.case === 'upper' ? raw.toUpperCase() : p.case === 'lower' ? raw.toLowerCase() : raw;
             const key = line.toLowerCase().replace(/[^a-z0-9{}]/g, '');
@@ -239,14 +242,15 @@ export const TESTS = [
     return !!(short[0].reply && !short[1].reply && long[0].reply && long[1].reply) || '6 s cooldown';
   }],
   ['Last words: smooth tick clock', () => {
-    for (const reply of [false, true]) {
+    for (const moment of [{ reply: false }, { reply: true }, { kind: 'near' }]) {
       let speed = 1, extra = 0;
-      for (const seconds of [...tickSeconds({ reply }), DT]) {
+      for (const seconds of [...tickSeconds(moment), DT]) {
         if (Math.abs(DT / seconds - speed) > 0.1) return 'speed jump';
         speed = DT / seconds;
         extra += seconds - DT;
       }
-      if (Math.abs(extra - 5 / 3) > 1e-8) return `time budget: ${extra}`;
+      const budget = moment.kind ? momentExtra(moment) : 5 / 3;
+      if (Math.abs(extra - budget) > 1e-8 || budget > 5 / 3) return `time budget: ${extra}`;
     }
     return true;
   }],
@@ -254,7 +258,7 @@ export const TESTS = [
     const game = new Game({ getContext: () => null }, new EventBus());
     const gen = generateLevel('LW11', resolveRaceConfig('short', { purple: 'alive' }));
     game.loadGenerated(gen);
-    const ids = () => game.moments.map((m) => m.id).join(',');
+    const ids = () => game.moments.filter((m) => m.kind !== 'near').map((m) => m.id).join(',');
     if (ids() !== 'yellow,red') return 'second death four ticks later got a bubble';
     const death = (actor, tick) => ({ type: 'dangerDeath', actor, tick });
     const log = [death('red', 300), { type: 'finish', tick: 500, place: 1 }, death('green', 540), death('blue', 545)];
@@ -310,8 +314,11 @@ export const TESTS = [
         continue;
       }
       const extra = game.goT - normal;
-      if (extra < 3 || extra > 10 / 3 + 2 / fps) return `extra time ${extra}`;
+      const budget = game.moments.reduce((sum, m) => sum + momentExtra(m), 0);
+      if (extra < budget - 1 / 3 || extra > budget + 2 / fps) return `extra time ${extra}`;
       const speakers = [...seen.values()];
+      // Yellow's surge escape still gets its slow-motion shot, silent: four bubbles is the cap.
+      if (game.moments.map((m) => m.kind ?? m.id).join(',') !== 'green,red,near') return 'missing close call';
       const expected = talk === 'full' ? 'green,blue,red,blue' : 'green,red';
       if (speakers.map((s) => s.id).join(',') !== expected || voices.filter((v) => !v.syllable).length !== seen.size) return 'missing speech';
       for (const s of speakers) {
@@ -344,7 +351,7 @@ export const TESTS = [
       for (let f = 0; !game.sim.ended && f < 6000; f++) {
         game.update(1 / 30);
         const line = game.presentation().lastWords;
-        if (paused || !line || !line.shown) continue;
+        if (paused || !line || !line.shown || line.kind === 'near') continue;
         if (!game.sim.winner) return 'expected a later death';
         opening ??= game.goT - line.age;
         if (Math.abs(game.goT - line.age - opening) > 1e-6) return `opening moved at ${speed}x`;
@@ -360,6 +367,89 @@ export const TESTS = [
       if (!paused || !blips || count !== blips || JSON.stringify(game.sim.result()) !== JSON.stringify(result)) return `changed at ${speed}x`;
     }
     return true;
+  }],
+  ['Close calls: measured escapes that live on, read-only replay, pinned outcomes', () => {
+    const pins = {
+      CC78: 'lunge:yellow@1782 blade:green@1855<red jaws:blue@2438',
+      CC26: 'blade:green@1449<red blade:yellow@1493<red lunge:yellow@1854',
+    };
+    const runs = [...Array(12)].map((_, i) => [`CC${i * 13}`, 'hunter']).concat(
+      [...Array(6)].map((_, i) => [`LW${i * 61}`, 'alive']), [['CC78', 'hunter'], ['CC26', 'hunter']]);
+    let total = 0;
+    for (const [seed, purple] of runs) {
+      const { level, result } = generateLevel(seed, resolveRaceConfig('short', { purple }));
+      const before = JSON.stringify(result);
+      const calls = findCloseCalls(result, level);
+      if (JSON.stringify(result) !== before || JSON.stringify(findCloseCalls(result, level)) !== JSON.stringify(calls)) {
+        return `${seed}: replay not read-only or not repeatable`;
+      }
+      const tag = calls.map((c) => `${c.attack}:${c.id}@${c.tick}${c.by ? '<' + c.by : ''}`).join(' ');
+      if (pins[seed] && tag !== pins[seed]) return `${seed}: ${tag}`;
+      for (const [i, c] of calls.entries()) {
+        const racer = result.contestants.find((k) => k.id === c.id);
+        if (!racer.alive && racer.deathTime * SIM_HZ < c.tick + 1.5 * SIM_HZ) return `${seed}: ${c.id} died right after`;
+        if (c.gap > (c.kind === 'blade' ? BLADE_GAP : CLOSE_GAP) || (i && calls[i - 1].tick > c.tick)) return `${seed}: ${tag}`;
+        const escape = { attack: 'attackEscape', surge: 'surgeEscape' }[c.kind];
+        if (escape && !result.log.some((e) => e.type === escape && e.actor === c.id && e.tick >= c.tick && e.tick < c.tick + SIM_HZ)) {
+          return `${seed}: ${c.id} has no logged escape`;
+        }
+        if (c.kind === 'blade' && (!c.by || c.by === c.id)) return `${seed}: blade without holder`;
+      }
+      total += calls.length;
+    }
+    return total > runs.length / 2 || `only ${total} close calls`;
+  }],
+  ['Close calls: one slow-motion shot between deaths, rarest first, quip from the right pool', () => {
+    const phew = (id, pool, by) => PHEW[id][pool].map((s) => formatLine(PERSONAS[id], s, by));
+    const plan = (seed, purple, raceMode = 'first') => {
+      const { level, result } = generateLevel(seed, resolveRaceConfig('short', { purple, raceMode }));
+      return { result, moments: planLastWords(result, raceMode, level) };
+    };
+    // CC78: the Jaws (rare) wins over an earlier lunge and a blade dodge.
+    const jaws = plan('CC78', 'hunter').moments.find((m) => m.kind === 'near');
+    if (jaws?.id !== 'blue' || jaws.attack !== 'jaws' || !phew('blue', 'big').includes(jaws.text)) return 'CC78 jaws shot';
+    const blade = plan('CC26', 'hunter').moments.find((m) => m.kind === 'near');
+    if (blade?.id !== 'green' || blade.by !== 'red' || !phew('green', 'dodge', 'red').includes(blade.text)) return 'CC26 blade shot';
+    let shots = 0;
+    for (let i = 0; i < 30; i++) {
+      for (const [purple, mode] of [['hunter', 'first'], ['alive', 'survivors']]) {
+        const { result, moments } = plan(`NEAR${i}`, purple, mode);
+        const near = moments.filter((m) => m.kind === 'near');
+        if (near.length > 1) return 'two close-call shots';
+        const bubbles = moments.reduce((n, m) => n + !!m.text + !!m.reply, 0);
+        if (bubbles > 4 || moments.some((m, j) => j && moments[j - 1].start > m.start)) return `NEAR${i}: cap or order`;
+        if (!near.length) continue;
+        shots++;
+        const [n] = near, win = result.log.find((e) => e.type === 'finish');
+        if (moments.some((m) => m !== n && n.end + SIM_HZ / 2 > m.start && n.start < m.end + SIM_HZ / 2)) return `NEAR${i}: crowded`;
+        if (mode === 'first' && win && n.end >= win.tick) return `NEAR${i}: after the win`;
+      }
+    }
+    return shots >= 20 || `only ${shots} close-call shots`;
+  }],
+  ['Close calls: stamp and callouts in play, the race untouched', () => {
+    const game = new Game({ getContext: () => null }, new EventBus());
+    const gen = game.generate('CC78', resolveRaceConfig('short', { purple: 'hunter' }));
+    const calls = [], stamps = new Set();
+    game.bus.on('danger:closeCall', (c) => calls.push(c.id));
+    for (const talk of ['off', 'full']) {
+      game.view.talk = talk;
+      game.restart();
+      calls.length = 0;
+      for (let f = 0; !game.sim.ended && f < 60 * 60; f++) {
+        game.update(1 / 60);
+        const { pres } = game.frameArgs();
+        for (const c of pres.callouts) stamps.add(c.parts.map((p) => p[0]).join(''));
+        if (pres.closeCall) {
+          if (talk === 'off' || pres.callouts.length) return 'stamp outside its shot';
+          stamps.add(`STAMP ${pres.closeCall.name} ${pres.closeCall.label}`);
+        }
+      }
+      if (JSON.stringify(game.sim.result()) !== JSON.stringify(gen.result)) return `race changed with talk ${talk}`;
+      if (calls.join(',') !== 'yellow,green,blue') return `close calls: ${calls}`;
+    }
+    const want = ['YELLOW DODGED THE LUNGE', 'GREEN DODGED THE BLADE', 'BLUE ESCAPED THE JAWS', 'STAMP BLUE ESCAPED THE JAWS'];
+    return want.every((w) => stamps.has(w)) || `saw ${[...stamps]}`;
   }],
   ...['alive', 'hunter'].map((purple) => [`${purple} is deterministic at 30, 59.94 and 144 fps`, () => {
     const lvl = generateLevel('FPS001', resolveRaceConfig('short', { purple })).level;
