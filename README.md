@@ -463,6 +463,19 @@ an app. Everything on the canvas has a gameplay job:
   courses get a wide follow camera.
   When a racer breaks away and leaves the screen, a circular inset camera
   appears in the lower-right corner and follows it until it rejoins.
+- **Follow camera feel**: the follow cameras move like an operator, not a
+  tracker. They keep their group until another has been the bigger (or, tied,
+  the leading) group for 1.5 s; a racer leaves the group only past 190 px, and
+  racers fade into and out of the framing over about half a second (a racer
+  that dies or finishes lingers a little longer). Pan and zoom are critically
+  damped springs, so the camera never jumps or stops dead; the frame looks a
+  little ahead along the course, ignores bounces inside a small dead zone, and
+  stiffens only when a fast group would otherwise leave the frame. It zooms in
+  only when the group allows 8 % more, and out at once. Close-up shots hold
+  still on the spot and follow a racer only once it moves away from it.
+  Compared with the old tracker on 20 medium Hunter races: median pan speed
+  101 → 28 px/s, fastest pan 1880 → 420 px/s, quick side-to-side swings
+  26 → 6 a minute, with the same share of racers in view (90 %).
 - **Effects**: small square fragments (3–8) for breaks and eliminations, and a
   camera shake capped at 4 px. Sound carries most of the feedback.
 - **Type**: Barlow Condensed for labels and IBM Plex Mono for numbers. Both

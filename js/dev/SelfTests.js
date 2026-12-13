@@ -427,6 +427,41 @@ export const TESTS = [
     }
     return shots >= 20 || `only ${shots} close-call shots`;
   }],
+  ['Follow camera: steady pans, no snaps, the pack stays in view, the race untouched', () => {
+    // Screen-space motion of the frame centre while racing (shots excluded).
+    let quick = 0, fast = 0, frames = 0, seen = 0, minutes = 0;
+    for (const seed of ['CAM3', 'CAM7']) {
+      const game = new Game({ getContext: () => null }, new EventBus());
+      const gen = game.generate(seed, resolveRaceConfig('medium', { purple: 'hunter' }));
+      game.view.talk = 'off';
+      game.restart();
+      const xs = [];
+      let prev = null;
+      for (let f = 0; f < 60 * 120 && game.state !== 'FINISHED'; f++) {
+        game.update(1 / 60);
+        if (game.state !== 'RUNNING' || game.shot) { prev = null; continue; }
+        const c = game.camera, cx = c.x + 270 / c.zoom, cy = c.y + 480 / c.zoom;
+        if (prev) {
+          if (Math.hypot(cx - prev[0], cy - prev[1]) * c.zoom * 60 > 700) fast++;
+          xs.push(xs.at(-1) + (cx - prev[0]) * c.zoom);
+        } else if (!xs.length) xs.push(0);
+        prev = [cx, cy];
+        const act = game.sim.contestants.filter((r) => r.active);
+        if (act.length) { frames++; seen += act.filter((r) => c.visible(r, 0)).length / act.length; }
+      }
+      minutes += xs.length / 3600;
+      // Reversals of more than 40 px whose leg took under 1.5 s.
+      let ext = xs[0], at = 0, dir = 0;
+      xs.forEach((v, k) => {
+        if (!dir) { if (Math.abs(v - ext) > 40) { dir = Math.sign(v - ext); ext = v; at = k; } return; }
+        if (dir > 0 ? v > ext : v < ext) { ext = v; at = k; } else if (Math.abs(v - ext) > 40) { if (k - at < 90) quick++; dir = -dir; ext = v; at = k; }
+      });
+      if (JSON.stringify(game.sim.result()) !== JSON.stringify(gen.result)) return `${seed}: race changed`;
+    }
+    if (fast) return `${fast} frames panned faster than 700 px/s`;
+    if (quick / minutes > 12) return `${(quick / minutes).toFixed(1)} quick side-to-side swings a minute`;
+    return seen / frames >= 0.85 || `only ${(100 * seen / frames).toFixed(0)}% of racers in view`;
+  }],
   ['Close calls: stamp and callouts in play, the race untouched', () => {
     const game = new Game({ getContext: () => null }, new EventBus());
     const gen = game.generate('CC78', resolveRaceConfig('short', { purple: 'hunter' }));
