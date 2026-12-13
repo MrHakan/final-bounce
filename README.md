@@ -446,6 +446,9 @@ an app. Everything on the canvas has a gameplay job:
 - **Title over the start**: for the first ~2.4 s, `WHO ESCAPES THE FLOOD?` with a
   smaller line, `EACH COLOR BREAKS ONLY ITS OWN BRICKS`, so a new viewer understands
   the stalls at once. It fades in over 180 ms and never blocks the race.
+  Scripts can replace both lines with `view.hookTitle` / `view.hookSub` (e.g. a
+  series title such as `PICK YOUR COLOR` / `SEASON 1 - DAY 3`); empty strings keep
+  the defaults. The race itself is unchanged.
 - **Messages**: one line of condensed text such as `YELLOW GOT THE BLADE`. The
   name is in the racer's colour and the rest is off-white, with a thin dark
   outline and no box. It fades in over ~120 ms and lasts ~1 s.

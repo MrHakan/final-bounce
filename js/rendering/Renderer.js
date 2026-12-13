@@ -2080,8 +2080,8 @@ export class Renderer {
     if (pres.hook) {
       // Non-blocking title over the first seconds: says what is going on.
       ctx.globalAlpha = pres.hook.alpha;
-      this.text('WHO ESCAPES THE FLOOD?', cx, 150, { size: 30, align: 'center', outline: 5, spacing: 1 });
-      this.text('EACH COLOR BREAKS ONLY ITS OWN BRICKS', cx, 176, { size: 13, align: 'center', outline: 3, spacing: 0.9 });
+      this.text(pres.hook.title || 'WHO ESCAPES THE FLOOD?', cx, 150, { size: 30, align: 'center', outline: 5, spacing: 1 });
+      this.text(pres.hook.sub || 'EACH COLOR BREAKS ONLY ITS OWN BRICKS', cx, 176, { size: 13, align: 'center', outline: 3, spacing: 0.9 });
       ctx.globalAlpha = 1;
     }
     if (pres.countdown) {

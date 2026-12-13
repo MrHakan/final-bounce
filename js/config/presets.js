@@ -158,6 +158,8 @@ export const VIEW_DEFAULTS = {
   talk: 'full',            // full | last | off
   hud: true,
   hook: true,              // non-blocking title over the first seconds of the race
+  hookTitle: '',           // hook text override ('' = WHO ESCAPES THE FLOOD?), e.g. a series title
+  hookSub: '',             // hook second line override ('' = the brick rule)
   intro: false,            // blocking 'WHO WILL SURVIVE?' card with the starting roster
   cta: 'WHO WINS THE NEXT ONE?',  // small line on the result card ('' to hide)
   countdown: false,

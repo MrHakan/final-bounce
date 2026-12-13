@@ -410,7 +410,7 @@ export class Game {
     } else if (this.state === GameState.RUNNING && this.view.countdown && this.goT < 0.45) {
       pres.countdown = { label: 'GO!', k: (this.goT + COUNT_STEP * 0) / 0.45 };
     }
-    if (this.state === GameState.RUNNING && this.view.hook && this.goT < HOOK.total) pres.hook = { alpha: hookAlpha(this.goT), t: this.goT };
+    if (this.state === GameState.RUNNING && this.view.hook && this.goT < HOOK.total) pres.hook = { alpha: hookAlpha(this.goT), t: this.goT, title: this.view.hookTitle, sub: this.view.hookSub };
     if (this.state === GameState.FINISHED) {
       const r = this.sim;
       const w = r.winner ? r.contestants.find((c) => c.id === r.winner) : null;
