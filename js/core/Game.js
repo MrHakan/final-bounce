@@ -271,6 +271,7 @@ export class Game {
     for (const c of this.callouts) c.age += dt;
     this.callouts = this.callouts.filter((c) => c.age < c.dur);
     this.camera.closeCam = this.view.closeCam;
+    this.camera.shotSpot = this.moment;
     if (this.sim) this.camera.update(this.sim, this.view.camera, dt);
   }
 

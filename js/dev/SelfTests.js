@@ -462,6 +462,28 @@ export const TESTS = [
     if (quick / minutes > 12) return `${(quick / minutes).toFixed(1)} quick side-to-side swings a minute`;
     return seen / frames >= 0.85 || `only ${(100 * seen / frames).toFixed(0)}% of racers in view`;
   }],
+  ['Tension camera: the purple\'s target is on screen when it strikes, the race untouched', () => {
+    // Seeds where the pack-only camera looked away from at least one strike.
+    let strikes = 0, shown = 0;
+    for (const seed of ['TN10', 'TN13', 'TN22']) {
+      const game = new Game({ getContext: () => null }, new EventBus());
+      const gen = game.generate(seed, resolveRaceConfig('medium', { purple: 'hunter' }));
+      game.view.talk = 'off';
+      game.restart();
+      let was = false;
+      for (let f = 0; f < 60 * 120 && game.state !== 'FINISHED'; f++) {
+        game.update(1 / 60);
+        const dz = game.sim.danger, now = game.state === 'RUNNING' && dz.phase === 'strike';
+        if (now && !was && dz.event?.targets?.length) {
+          strikes++;
+          if (dz.event.targets.every((id) => game.camera.visible(game.sim.contestants.find((c) => c.id === id), 0))) shown++;
+        }
+        was = now;
+      }
+      if (JSON.stringify(game.sim.result()) !== JSON.stringify(gen.result)) return `${seed}: race changed`;
+    }
+    return (strikes >= 6 && shown === strikes) || `${shown}/${strikes} strikes on screen`;
+  }],
   ['Close calls: stamp and callouts in play, the race untouched', () => {
     const game = new Game({ getContext: () => null }, new EventBus());
     const gen = game.generate('CC78', resolveRaceConfig('short', { purple: 'hunter' }));
