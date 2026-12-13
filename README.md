@@ -151,7 +151,8 @@ No clutter:
 - The reply plays in the same slow-motion shot. A shot with a reply runs at ⅜
   speed (1.4 s of race over 3.07 s), a shot without one at ⅙ (0.73 s over 2.4 s).
   Both add 1⅔ s.
-- At most two shots and four bubbles per race, so at most 3⅓ s extra. Deaths
+- At most two death shots and four bubbles per race (3⅓ s extra), plus one
+  close-call shot (1.35 s, see below). Deaths
   less than 1 s of race time after the last shot get none. In *First wins*,
   nothing after the first finish.
 - No reply when the next shot would start within 2.5 s, within 6 s of the last
@@ -160,6 +161,38 @@ No clutter:
 
 The seed, the speaker and the death tick pick each line; a line is never used
 twice in a race. Replays and exports use the same timing at 1×.
+
+### Close calls
+
+A racer that escapes by a hair gets a moment too. After a race is generated it
+is replayed once (2–4 ms, presentation only) to measure how close each escape
+came:
+
+| Close call | Counts when | Callout |
+| --- | --- | --- |
+| Hunter attack | the racer's edge came within 8 px of a struck tile | YELLOW DODGED THE LUNGE, BLUE ESCAPED THE JAWS, … |
+| Alive surge | within 8 px of the flood front | RED DODGED THE SURGE |
+| Blade | within 4 px of the blade holder, and not cut | GREEN DODGED THE BLADE |
+
+Only escapes the racer survives by at least 1.5 s count. Every close call plays
+a whoosh and a one-line callout. The best one that fits gets its own shot:
+rarest attack first (a blade ranks between uncommon and rare), then the
+narrowest gap.
+
+- The race slows to ¼ into the miss (102 ticks over 2.2 s, 1.35 s extra). The
+  camera zooms only to 2.6× so the attack stays in shot.
+- A **CLOSE CALL!** stamp slams in, tinted by the attack's rarity, with
+  lock-on brackets on the escaper.
+- The escaper says one line from `js/config/phew.js` (272 lines): `phew` for
+  any close call, `big` for the Jaws, a Tidal wave or the Eruption, `dodge` for
+  a blade. The line counts against the four-bubble cap; past the cap the shot
+  plays silent. *Last words only* keeps the shot without the line; *Off*
+  drops it.
+- One close-call shot per race, at least 0.5 s clear of a death shot, never
+  after the first finish in *First wins*.
+
+Over 100 seeds a close-call shot plays in 20% of short and 43% of medium Hunter
+races, 60–80% of Alive races, and 8% of Classic races (blade only).
 
 ## Seeds and determinism
 

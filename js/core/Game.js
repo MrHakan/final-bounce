@@ -5,6 +5,7 @@ import { DT, VIEW_DEFAULTS, contestantById, resolveRaceConfig } from '../config/
 import { Simulation } from './Simulation.js';
 import { personaById } from '../config/personas.js';
 import { planLastWords, lastOnly, tickSeconds, shotAt, babble } from './LastWords.js';
+import { findCloseCalls } from './CloseCalls.js';
 import { generateLevel } from '../generation/LevelGenerator.js';
 import { Renderer } from '../rendering/Renderer.js';
 import { Camera } from '../rendering/Camera.js';
@@ -45,6 +46,13 @@ export const EVENT_MAP = {
   leadChange: 'race:leadChange',
   antiStuck: 'debug:antiStuck',
   raceEnd: 'race:end',
+};
+
+// What a close call escaped, after the racer's name.
+export const DODGED = {
+  lunge: 'DODGED THE LUNGE', lash: 'DODGED THE LASH', jaws: 'ESCAPED THE JAWS',
+  wave: 'OUTRAN THE TIDAL WAVE', eruption: 'SURVIVED THE ERUPTION', surge: 'DODGED THE SURGE',
+  blade: 'DODGED THE BLADE',
 };
 
 export function courseBounds(level) {
@@ -132,7 +140,8 @@ export class Game {
     this.presetId = presetId;
     this.raceConfig = { ...gen.level.config };
     const result = gen.result || new Simulation(this.level).runToEnd();
-    const full = planLastWords(result, this.raceConfig.raceMode, this.level);
+    this.closeCalls = findCloseCalls(result, this.level);
+    const full = planLastWords(result, this.raceConfig.raceMode, this.level, this.closeCalls);
     this.talkPlans = { full, last: full.map(lastOnly), off: [] };
     this.renderer.setLevel(this.level);
     this.camera.setWorld(this.level.width, this.level.height, courseBounds(this.level), this.level.config.mapLength !== 'standard');
@@ -155,6 +164,7 @@ export class Game {
     this.completeSent = false;
     this.paused = false;
     this.moment = this.shot = null;
+    this.nextClose = 0;
     this.finishUntil = 0;
     this.tickDt = DT;
     this.camera.shakeAmp = 0;
@@ -236,6 +246,7 @@ export class Game {
         if (this.moment && tick === this.moment.end) this.moment = this.shot = null;
         if (!this.moment) this.moment = this.moments.find((m) => m.start === tick);
         if (this.sim.events.length) this.dispatch(this.sim.events);
+        this.closeCallsAt(tick);
         this.tickDt = this.moment ? tickSeconds(this.moment)[tick - this.moment.start] : tick < this.finishUntil ? DT / SLOWMO.factor : DT;
         if (this.sim.ended) break;
       }
@@ -272,6 +283,20 @@ export class Game {
       this.react(e);
       const name = EVENT_MAP[e.type];
       if (name) this.bus.emit(name, e);
+    }
+  }
+
+  // A racer's closest brush with a strike, surge or blade it escaped (planned
+  // from the result). The best one also gets its own slow-motion shot.
+  closeCallsAt(tick) {
+    const calls = this.closeCalls || [];
+    while (this.nextClose < calls.length && calls[this.nextClose].tick <= tick) {
+      const c = calls[this.nextClose++];
+      if (c.tick !== tick) continue;
+      const def = contestantById(c.id);
+      this.particles.burst(c.x, c.y, '#ece8df', 5, 60, 0.35, 2);
+      this.bus.emit('danger:closeCall', c);
+      this.callout([[def.name, def.color], [' ' + DODGED[c.attack], '#ece8df']], 1.1);
     }
   }
 
@@ -358,6 +383,13 @@ export class Game {
 
   presentation(camera = this.shotCamera()) {
     const pres = { intro: null, countdown: null, callouts: this.callouts, card: null };
+    if (this.shot && this.moment.kind === 'near' && this.shot.miss > -0.05 && this.shot.miss < this.shot.stampDur) {
+      const { id, attack, tier } = this.moment;
+      const c = this.subject(id), def = contestantById(id);
+      pres.closeCall = { name: def.name, color: def.color, label: DODGED[attack], tier, age: this.shot.miss + 0.05,
+        dur: this.shot.stampDur + 0.05, ...camera.worldToScreen(c.x, c.y), size: c.size * camera.zoom };
+      pres.callouts = [];
+    }
     if (this.shot && this.shot.age >= 0 && this.shot.age < this.shot.dur) {
       const { id, text, kind, age, dur, shown } = this.shot;
       const c = this.subject(id);

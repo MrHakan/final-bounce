@@ -186,6 +186,17 @@ export const SOUNDS = {
       return 0.26;
     },
   },
+  closeCall: {
+    // A fast whoosh past the ear, then a small relieved two-note chirp.
+    throttle: 0.5, priority: true,
+    play(e, t, { pitch = 0 }) {
+      noise(e, t, { type: 'bandpass', freq: 500, q: 3, to: 3200, attack: 0.02, decay: 0.16, gain: 0.14 });
+      const f = 660 * Math.pow(2, pitch / 24);
+      tone(e, t + 0.14, { type: 'triangle', freq: f, decay: 0.09, gain: 0.07 });
+      tone(e, t + 0.23, { type: 'triangle', freq: f * 1.5, decay: 0.16, gain: 0.07 });
+      return 0.4;
+    },
+  },
   finish: {
     throttle: 0.5, priority: true,
     play(e, t) {

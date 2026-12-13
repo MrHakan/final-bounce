@@ -2104,9 +2104,45 @@ export class Renderer {
         ctx.globalAlpha = 1;
       });
     }
+    if (pres.closeCall) this.drawCloseCall(pres.closeCall);
     if (pres.lastWords) this.drawLastWords(pres.lastWords);
     if (pres.card) this.drawResult(pres.card, sim);
     if (pres.coverText) this.text(pres.coverText, cx, 170, { size: 40, align: 'center', outline: 5, spacing: 1.5 });
+  }
+
+  // Close call: a stamp under the top safe line and lock-on brackets on the escaper.
+  //   cc.label, cc.name, cc.color : 'DODGED THE LASH', the racer's name and colour
+  //   cc.tier : tier of the escaped attack (TIER_COLOR); cc.age, cc.dur : seconds since the miss / on screen
+  //   cc.x, cc.y, cc.size : the racer on screen (logical px)
+  drawCloseCall(cc) {
+    if (cc.age < 0 || cc.age >= cc.dur) return;
+    const { ctx } = this;
+    const cx = VIEW_W / 2, tint = TIER_COLOR[cc.tier] || TIER_COLOR.common;
+    const inT = clamp01(cc.age / 0.1), alpha = clamp01((cc.dur - cc.age) / 0.2);
+    // Slams in from 1.5x, settles with a small bounce.
+    const k = inT < 1 ? 1.5 - 0.56 * ease(inT) : 0.94 + 0.06 * ease(clamp01((cc.age - 0.1) / 0.08));
+    ctx.save();
+    ctx.globalAlpha = alpha * ease(inT);
+    ctx.translate(cx, 172); ctx.scale(k, k); ctx.translate(-cx, -172);
+    this.text('CLOSE CALL!', cx, 172, { size: 42, align: 'center', outline: 5, spacing: 2, color: tint });
+    ctx.restore();
+    ctx.globalAlpha = alpha * clamp01((cc.age - 0.08) / 0.1);
+    this.richText([[cc.name, cc.color], [' ' + cc.label, PALETTE.text]], cx, 206, { size: 20, outline: 4 });
+    // Brackets close onto the racer, flat 4 px arms with an ink edge.
+    const half = Math.round(cc.size / 2 + 5 + 14 * (1 - ease(clamp01(cc.age / 0.18))));
+    const arm = Math.max(8, Math.round(cc.size * 0.45));
+    const x0 = Math.round(cc.x), y0 = Math.round(cc.y);
+    ctx.globalAlpha = alpha * ease(inT);
+    for (const [fill, grow] of [[PALETTE.ink, 2], [tint, 0]]) {
+      ctx.fillStyle = fill;
+      for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+        const ex = x0 + sx * half, ey = y0 + sy * half;
+        const left = sx < 0 ? ex - grow : ex - arm - grow, top = sy < 0 ? ey - grow : ey - 4 - grow;
+        ctx.fillRect(left, top, arm + 2 * grow, 4 + 2 * grow);
+        ctx.fillRect(sx < 0 ? ex - grow : ex - 4 - grow, sy < 0 ? ey - grow : ey - arm - grow, 4 + 2 * grow, arm + 2 * grow);
+      }
+    }
+    ctx.globalAlpha = 1;
   }
 
   static LW_SAFE = { l: 12, t: 124, b: 760, rTop: 528, rBot: 480, splitY: 480 };

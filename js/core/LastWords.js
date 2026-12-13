@@ -2,6 +2,8 @@
 import { DT, SIM_HZ, contestantById } from '../config/presets.js';
 import { personaById } from '../config/personas.js';
 import { LINES, PAIRS, RELATIONS } from '../config/dialogue.js';
+import { PHEW } from '../config/phew.js';
+import { TIER_RANK, findCloseCalls } from './CloseCalls.js';
 import { Camera } from '../rendering/Camera.js';
 import { Simulation } from './Simulation.js';
 import { hashSeed } from './RNG.js';
@@ -33,8 +35,16 @@ function clock(before, after, ramp, speed, open, type, linger) {
 // without a second slowdown or stealing time from the next death.
 const SOLO = clock(56, 32, 28, 1 / 6, 0.5, 0.55, 0.2);
 const DUET = clock(78, 90, 33, 3 / 8, 0.4, 0.35, 0.16);
-export const extraSeconds = SOLO.duration - SOLO.costs.length * DT;
-export const tickSeconds = (moment) => (moment.reply ? DUET : SOLO).costs;
+// A close call slows into the miss, holds while the escaper's quip types,
+// then speeds back up. The camera stays wider so the attack stays in shot.
+const NEAR = clock(42, 60, 30, 1 / 4, 0, 0.4, 0);
+NEAR.zoomIn = NEAR.elapsed[NEAR.before] * 0.8;
+NEAR.open = NEAR.elapsed[NEAR.before] + 0.12;
+NEAR.close = NEAR.open + 1.0;
+const NEAR_ZOOM = 2.6, NEAR_SPACE = SIM_HZ / 2;
+const clockOf = (moment) => (moment.kind === 'near' ? NEAR : moment.reply ? DUET : SOLO);
+export const momentExtra = (moment) => clockOf(moment).duration - clockOf(moment).costs.length * DT;
+export const tickSeconds = (moment) => clockOf(moment).costs;
 
 export function formatLine(persona, line, other) {
   const text = line.replace(/\{killer\}|\{victim\}/g, contestantById(other)?.name ?? '');
@@ -75,10 +85,38 @@ function witness(result, e, racers) {
 }
 
 export function lastOnly(m) {
+  if (m.kind === 'near') return { ...m, text: null };
   return { ...m, reply: null, start: m.tick - SOLO.before, end: m.tick + SOLO.after };
 }
 
-export function planLastWords(result, mode, level) {
+// The best close call that fits between the death shots: rarest attack, then
+// the narrowest gap. Its quip counts against the bubble cap.
+function planCloseCall(result, mode, calls, moments, used) {
+  const win = mode === 'first' ? result.log.find((e) => e.type === 'finish') : null;
+  const fits = ({ id, tick }) => {
+    const start = tick - NEAR.before, end = tick + NEAR.after;
+    if (start < 1 || end > result.endTick || (win && end >= win.tick)) return false;
+    if (result.log.some((f) => f.type === 'finish' && f.actor === id && f.tick <= end)) return false;
+    return moments.every((m) => end + NEAR_SPACE <= m.start || start >= m.end + NEAR_SPACE);
+  };
+  const best = calls.filter(fits).sort((a, b) => b.rank - a.rank || a.gap - b.gap || a.tick - b.tick)[0];
+  if (!best) return null;
+  const { id, attack, tier, tick, x, y } = best;
+  let text = null;
+  if (used.size < MAX_BUBBLES) {
+    const [pick] = hashSeed(`${result.seed}/${id}/${tick}/phew`);
+    const pool = PHEW[id][best.kind === 'blade' ? 'dodge' : best.rank >= TIER_RANK.rare ? 'big' : 'phew'];
+    // A line that calls out a friend by name must not land on the one holding the blade.
+    const holder = best.by && contestantById(best.by).name.toLowerCase();
+    const choices = pool.filter((s) => !holder || s.includes('{killer}') || !s.toLowerCase().includes(holder))
+      .map((s) => formatLine(personaById(id), s, best.by)).filter((s) => !used.has(s));
+    text = choices[pick % choices.length];
+    used.add(text);
+  }
+  return { kind: 'near', id, attack, tier, tick, x, y, by: best.by ?? null, text, zoom: NEAR_ZOOM, start: tick - NEAR.before, end: tick + NEAR.after };
+}
+
+export function planLastWords(result, mode, level, calls = level ? findCloseCalls(result, level) : []) {
   const moments = [], used = new Set();
   const deaths = result.log.filter((e) => e.type === 'kill' || e.type === 'dangerDeath');
   const win = mode === 'first' ? result.log.find((e) => e.type === 'finish') : null;
@@ -116,15 +154,25 @@ export function planLastWords(result, mode, level) {
     if (moments.length === MAX_SHOTS || used.size === MAX_BUBBLES) break;
     next = tick + SIM_HZ;
   }
-  return moments;
+  const near = planCloseCall(result, mode, calls, moments, used);
+  if (near) moments.push(near);
+  return moments.sort((a, b) => a.start - b.start);
 }
 
 // One speaker at a time: the victim's bubble closes, a short gap, then the
 // reply replaces it. pan eases the camera toward the replier meanwhile.
 export function shotAt(moment, tick, acc) {
-  const C = moment.reply ? DUET : SOLO;
+  const C = clockOf(moment);
   const t = C.elapsed[Math.min(tick - moment.start, C.costs.length)] + acc;
-  const focus = smooth(Math.min(t / C.open, (C.duration - t) / C.elapsed[C.ramp]));
+  const focus = smooth(Math.min(t / (C.zoomIn ?? C.open), (C.duration - t) / C.elapsed[C.ramp]));
+  if (moment.kind === 'near') {
+    // miss: screen seconds since the closest moment; the stamp leaves as the camera pulls out.
+    const stamp = { miss: t - C.elapsed[C.before], stampDur: C.duration - C.elapsed[C.before] - C.elapsed[C.ramp] * 0.5 };
+    if (!moment.text) return { focus, pan: 0, kind: 'near', id: moment.id, text: '', age: -1, dur: 0, shown: 0, ...stamp };
+    const age = t - C.open;
+    const shown = Math.ceil(moment.text.length * Math.min(1, Math.max(0, age / C.type)));
+    return { focus, pan: 0, kind: 'near', id: moment.id, text: moment.text, age, dur: C.close - C.open, shown, ...stamp };
+  }
   let line = { kind: 'last', id: moment.id, text: moment.text, age: t - C.open, dur: C.close - C.open };
   let pan = 0;
   if (moment.reply) {
@@ -140,7 +188,7 @@ export function shotAt(moment, tick, acc) {
 
 // Emit only syllables crossed by this update. Nothing queues past a pause.
 export function babble(bus, moment, prev, shot) {
-  const { type } = moment.reply ? DUET : SOLO;
+  const { type } = clockOf(moment);
   const previous = prev && prev.kind === shot.kind ? prev.age : -1;
   if (shot.age < 0 || previous >= type) return;
   const { rate } = personaById(shot.id).babble;
