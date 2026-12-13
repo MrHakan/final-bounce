@@ -39,9 +39,35 @@ export const FOLLOW = {
   travel: 0.8,      // s smoothing of the course direction (eases round corners)
   deadX: 0.08,      // share of the frame the aim may drift sideways before the camera answers
   deadY: 0.06,      // ... and along the frame's height
+  edgeDead: 0.5,    // half that while the frame is held back by a course edge
   catchUp: 0.25,    // past this share of the frame behind, the pan stiffens to catch up
+  maxPan: 640,      // screen px/s: even a catch-up or a switch never pans faster
   shotHoldX: 0.1,   // close-up shots hold still while the action stays this near the spot
   shotHoldY: 0.06,
+  shotRoamX: 0.16,  // a close-up zooms in about the spot where it already is on screen,
+  shotRoamY: 0.12,  // within this share of the frame from the usual spot, instead of panning across
+  shotPad: 48,      // screen px kept between the racer (or killer) and the frame edge
+  // The story: a group's pull is its size plus the danger it is in.
+  dangerFar: 110,   // the purple this close behind a racer (world px) starts to pull the camera
+  dangerNear: 30,   // ... and pulls fully this close
+  dangerPull: 1.8,  // a racer in full danger counts as 1.8 more racers (x1.4 pressed against it)
+  attackPull: 3,    // the target of a purple attack counts as 3 more
+  dangerFall: 0.9,  // s for the pull to fade once the danger has passed
+  finishPull: 1,    // a group about to finish counts as 1 more ...
+  winPull: 1.5,     // ... or this many when the first finish wins the race
+  finishNear: 160,  // world px before the finish where that pull starts (full at 60 px)
+  attackHold: 0.15, // s an attacked group must lead before the camera goes there
+  crushHold: 0.4,   // s for a group with a racer pressed against the purple
+  bladeFar: 120,    // the blade holder this close to a racer (world px) starts to pull
+  bladeNear: 40,
+  storyMargin: 0.25, // a group must be this much the better story before the switch timer runs
+  // Framing a racer in danger: show the purple behind it, keep it off the edges.
+  threatShow: 50,   // world px of purple shown behind the racer
+  lookBack: 0.75,   // full danger cuts the look-ahead to a quarter, leaving room behind
+  hotMargin: 0.1,   // share of the frame kept between the racer in danger and the edge
+  // Inset
+  pipHold: 1.2,     // s a racer must lead off screen before the inset changes to it
+  cutHold: 0.6,     // s a member of the followed group must be out of shot to get the inset
 };
 
 // Critically damped spring step (Game Programming Gems 4), stable for any dt.
@@ -82,8 +108,30 @@ function groups(list, link = () => GROUP_DIST) {
 }
 
 const front = (g) => Math.max(...g.map((c) => c.progress));
-// The better story: the bigger group, then the one in front.
-const better = (a, b) => a.length - b.length || front(a) - front(b);
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+// How much danger a racer is in right now: 0..1 as the purple closes in,
+// up to CRUSHING while it is pressed against it, ATTACKED while it is the
+// target of a purple attack (Hunter tell/strike, Alive surge). A racer the
+// blade holder is closing on counts too.
+const CRUSHING = 1.4, ATTACKED = 2;
+function threat(sim, c) {
+  if (!c.active) return 0;
+  let d = 0;
+  const dz = sim.danger;
+  if (dz && dz.dist > 0) {
+    const attacking = dz.phase === 'tell' || dz.phase === 'strike' || dz.phase === 'surge';
+    if (attacking && (sim.hunter ? dz.event?.targets?.includes(c.id) : dz.target === c)) return ATTACKED;
+    d = clamp01((FOLLOW.dangerFar - c.dangerGap) / (FOLLOW.dangerFar - FOLLOW.dangerNear)) +
+      (CRUSHING - 1) * clamp01((FOLLOW.dangerNear - c.dangerGap) / (FOLLOW.dangerNear - c.r));
+  }
+  const w = sim.weapon;
+  if (w && w.state === 'held' && w.holder !== c.id) {
+    const h = sim.contestants.find((r) => r.id === w.holder);
+    if (h && h.active) d = Math.max(d, clamp01((FOLLOW.bladeFar - Math.hypot(h.x - c.x, h.y - c.y)) / (FOLLOW.bladeFar - FOLLOW.bladeNear)));
+  }
+  return d;
+}
 
 export class Camera {
   constructor() {
@@ -150,8 +198,29 @@ export class Camera {
       f.anchor = cur.id;
       return { members: [cur], others: pool.filter((c) => c !== cur) };
     }
+    // Danger pulls at once and lets go slowly, so one bounce off the purple
+    // doesn't send the camera back and forth.
+    const fall = snap ? 1 : 1 - Math.exp(-dt / FOLLOW.dangerFall);
+    for (const c of pool) {
+      const now = threat(sim, c), was = f.danger.get(c.id) || 0;
+      f.danger.set(c.id, now >= was ? now : was + (now - was) * fall);
+    }
+    const wins = sim.params?.raceMode === 'first' ? FOLLOW.winPull : FOLLOW.finishPull;
+    const len = sim.field?.totalLength || 1000;
+    const finishing = (g) => clamp01((FOLLOW.finishNear - (1 - front(g)) * len) / (FOLLOW.finishNear - 60));
+    const story = (g) => {
+      let pull = 0;
+      for (const c of g) {
+        const d = f.danger.get(c.id) || 0;
+        pull = Math.max(pull, d >= ATTACKED ? FOLLOW.attackPull : FOLLOW.dangerPull * d);
+      }
+      return g.length + pull + wins * finishing(g);
+    };
+    const peak = (g) => Math.max(...g.map((c) => f.danger.get(c.id) || 0));
     const held = (c) => (f.w.get(c.id) || 0) > 0.5;
     const gs = groups(pool, (a, b) => (held(a) && held(b) ? FOLLOW.keepDist : GROUP_DIST));
+    const score = new Map(gs.map((g) => [g, story(g)]));
+    const better = (a, b) => score.get(a) - score.get(b) || front(a) - front(b);
     gs.sort((a, b) => better(b, a));
     // The current group: the anchor's, else the one holding most of the framing.
     // When the followed group splits, go with the better part at once.
@@ -163,15 +232,25 @@ export class Camera {
       cur = gs.reduce((a, g) => (weight(g) > weight(a) ? g : a));
       if (!weight(cur)) cur = gs[0];
     }
+    // During a close-up the frame behind it follows the racers at the spot, so
+    // the camera pulls back out to where it went in rather than across the course.
+    const spot = this.shotSpot;
     if (snap) cur = gs[0];
-    else if (gs[0] !== cur && better(gs[0], cur) > 0) {
-      if (hold(gs[0][0].id, FOLLOW.switchHold)) cur = gs[0];
+    else if (spot) {
+      const dist = (g) => Math.min(...g.map((c) => Math.hypot(c.x - spot.x, c.y - spot.y)));
+      cur = gs.reduce((a, g) => (dist(g) < dist(a) ? g : a));
+      f.pending = null;
+    } else if (gs[0] !== cur && score.get(gs[0]) > score.get(cur) + FOLLOW.storyMargin) {
+      const d = peak(gs[0]);
+      const quick = d >= ATTACKED ? FOLLOW.attackHold : d >= 1.2 || finishing(gs[0]) > 0.3 ? FOLLOW.crushHold : FOLLOW.switchHold;
+      if (hold(gs[0][0].id, quick)) cur = gs[0];
     } else f.pending = null;
     // Anchor on the member nearest the frame centre: it changes only with the group.
     if (!cur.some((c) => c.id === f.anchor)) {
       f.anchor = cur.reduce((a, c) => (Math.hypot(c.x - f.cx, c.y - f.cy) < Math.hypot(a.x - f.cx, a.y - f.cy) ? c : a)).id;
       f.pending = null;
     }
+    f.finishing = finishing(cur);
     return { members: cur, others: pool.filter((c) => !cur.includes(c)) };
   }
 
@@ -185,7 +264,7 @@ export class Camera {
       this.pip = null;
       this.follow = null;
     } else {
-      this.follow ??= { anchor: null, pending: null, pendingT: 0, w: new Map(), cx: 0, cy: 0, vx: 0, vy: 0, lz: 0, vz: 0, goal: 0, tx: 0, ty: 0 };
+      this.follow ??= { anchor: null, pending: null, pendingT: 0, w: new Map(), danger: new Map(), cx: 0, cy: 0, vx: 0, vy: 0, lz: 0, vz: 0, goal: 0, tx: 0, ty: 0 };
       const f = this.follow;
       const sub = this.subject(sim, mode, dt, snap);
       if (sub) {
@@ -216,6 +295,18 @@ export class Camera {
           const x = mx + (c.x - mx) * w, y = my + (c.y - my) * w;
           x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
         }
+        // Tension: the racer in most danger and the purple right behind it stay in shot.
+        let hot = null, heat = 0;
+        for (const c of sub.members) {
+          const d = Math.min(1, f.danger.get(c.id) || 0) * (f.w.get(c.id) || 0);
+          if (d > heat) { heat = d; hot = c; }
+        }
+        if (heat < 0.3) hot = null;
+        if (hot && idx) {
+          const i = idx(hot.x, hot.y), g = Math.max(0, Math.min(FOLLOW.threatShow, hot.dangerGap)) * heat;
+          const x = hot.x - flow.pushX[i] * g, y = hot.y - flow.pushY[i] * g;
+          x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+        }
         // Close camera; back off only as far as needed to keep the group in view.
         const need = Math.min(FRAME.w * 0.7 / Math.max(1, x1 - x0), FRAME.h * 0.65 / Math.max(1, y1 - y0));
         const zt = mode === 'follow-wide' ? this.fitZoomX() : Math.max(FOLLOW_MIN, Math.min(FOLLOW_ZOOM, need));
@@ -231,20 +322,36 @@ export class Camera {
           [f.lz, f.vz] = spring(f.lz, Math.log(f.goal), f.vz, FOLLOW.zoom, dt);
         }
         const z = this.zoom = Math.exp(f.lz);
-        const aimX = (x0 + x1) / 2 + f.tx * FOLLOW.ahead * FRAME.w / z;
-        const aimY = (y0 + y1) / 2 + f.ty * FOLLOW.ahead * FRAME.h / z;
+        // Near the finish the frame looks ahead again: the line matters more than the purple.
+        const look = FOLLOW.ahead * (1 - FOLLOW.lookBack * heat * (1 - (f.finishing || 0)));
+        let aimX = (x0 + x1) / 2 + f.tx * look * FRAME.w / z;
+        let aimY = (y0 + y1) / 2 + f.ty * look * FRAME.h / z;
+        if (hot) {
+          const hx = (0.5 - FOLLOW.hotMargin) * FRAME.w / z, hy = (0.5 - FOLLOW.hotMargin) * FRAME.h / z;
+          aimX = Math.max(hot.x - hx, Math.min(hot.x + hx, aimX));
+          aimY = Math.max(hot.y - hy, Math.min(hot.y + hy, aimY));
+        }
         const [ax, ay] = this.clampCentre(aimX, aimY, z);
         if (snap) {
           f.cx = ax; f.cy = ay; f.vx = f.vy = 0;
         } else {
           // Small drifts inside the dead band (a bounce) don't move the camera.
-          const gx = f.cx + beyond(ax - f.cx, FOLLOW.deadX * FRAME.w / z);
-          const gy = f.cy + beyond(ay - f.cy, FOLLOW.deadY * FRAME.h / z);
+          // Against a course edge a full dead zone would stop the frame short of it.
+          const edge = (clamped) => (clamped ? FOLLOW.edgeDead : 1);
+          const gx = f.cx + beyond(ax - f.cx, FOLLOW.deadX * FRAME.w / z * edge(ax !== aimX));
+          const gy = f.cy + beyond(ay - f.cy, FOLLOW.deadY * FRAME.h / z * edge(ay !== aimY));
           // A fast group (expeditions, a long fall) stiffens the pan instead of leaving the frame.
           const lag = Math.max(Math.abs(gx - f.cx) / FRAME.w, Math.abs(gy - f.cy) / FRAME.h) * z;
           const omega = FOLLOW.pan * Math.max(1, lag / FOLLOW.catchUp);
+          const px = f.cx, py = f.cy;
           [f.cx, f.vx] = spring(f.cx, gx, f.vx, omega, dt);
           [f.cy, f.vy] = spring(f.cy, gy, f.vy, omega, dt);
+          const step = Math.hypot(f.cx - px, f.cy - py) * z, most = FOLLOW.maxPan * dt;
+          if (step > most) {
+            const k = most / step;
+            f.cx = px + (f.cx - px) * k; f.cy = py + (f.cy - py) * k;
+            f.vx = (f.cx - px) / dt; f.vy = (f.cy - py) / dt;
+          }
         }
         // Zooming moves the course edges: keep the centre inside them.
         const [cx, cy] = this.clampCentre(f.cx, f.cy, z);
@@ -252,7 +359,12 @@ export class Camera {
         if (cy !== f.cy) { f.cy = cy; f.vy = 0; }
         this.x = f.cx - (FRAME.x + FRAME.w / 2) / z;
         this.y = f.cy - (FRAME.y + FRAME.h * 0.5) / z;
-        this.updatePip(sub.others, dt, snap);
+        // A member the frame can't hold (the group is wider than the closest
+        // zoom allows) gets the inset too, once it is clearly out of shot.
+        const out = f.out ??= new Map();
+        for (const c of sub.members) out.set(c.id, this.visible(c, -12) ? 0 : (out.get(c.id) || 0) + dt);
+        const cut = (c) => out.get(c.id) >= FOLLOW.cutHold || (this.pip?.id === c.id && !this.visible(c, 12));
+        this.updatePip([...sub.others, ...sub.members.filter(cut)], dt, snap);
       }
       this.clampToCourse();
     }
@@ -280,8 +392,35 @@ export class Camera {
     const cam = Object.create(this);
     cam.zoom = this.zoom + ((contact.zoom ?? 3.8) - this.zoom) * k;
     const threat = killer || contact;
+    // The spot slides across the screen at an even pace while the zoom grows,
+    // instead of hanging back and rushing in at the end.
     const blend = (origin, centre, target) =>
-      (origin + centre / this.zoom) * (1 - k) + target * k - centre / cam.zoom;
+      target - (centre * k + (target - origin) * this.zoom * (1 - k)) / cam.zoom;
+    // Where the spot lands on screen, fixed for the whole shot. A fresh camera
+    // (the witness check) keeps the usual spot.
+    let sx = VIEW_W * 0.48, sy = VIEW_H * 0.55;
+    if (this.follow) {
+      if (this.shotFrom?.moment !== contact) {
+        // Not so far off-centre that the racer or its killer ends up cut by the frame edge.
+        const z1 = contact.zoom ?? 3.8, pad = FOLLOW.shotPad;
+        const roam = (axis, at, r, lo, hi) => {
+          let a = at - r, b = at + r;
+          for (const c of [victim, killer]) {
+            if (!c) continue;
+            const o = (c[axis] - contact[axis]) * z1;
+            a = Math.max(a, lo + pad - o); b = Math.min(b, hi - pad - o);
+          }
+          const v = (contact[axis] - this[axis]) * this.zoom;
+          return a > b ? at : Math.max(a, Math.min(b, v));
+        };
+        this.shotFrom = {
+          moment: contact,
+          x: roam('x', sx, FOLLOW.shotRoamX * VIEW_W, FRAME.x, FRAME.x + FRAME.w),
+          y: roam('y', sy, FOLLOW.shotRoamY * VIEW_H, FRAME.y, FRAME.y + FRAME.h),
+        };
+      }
+      sx = this.shotFrom.x; sy = this.shotFrom.y;
+    }
     // Hold on the contact spot: racers bouncing near it don't move the frame,
     // and one that wanders off is followed softly. Only pan as far as the new
     // speaker needs.
@@ -293,8 +432,8 @@ export class Camera {
       const delta = speaker[axis] - target;
       return target + pan * (delta - Math.max(-margin, Math.min(margin, delta)));
     };
-    cam.x = blend(this.x, VIEW_W * 0.48, aim('x', 24));
-    cam.y = blend(this.y, VIEW_H * 0.55, aim('y', 32));
+    cam.x = blend(this.x, sx, aim('x', 24));
+    cam.y = blend(this.y, sy, aim('y', 32));
     cam.pip = this.pip && { ...this.pip, alpha: this.pip.alpha * (1 - k) };
     return cam;
   }
@@ -319,8 +458,16 @@ export class Camera {
   updatePip(others, dt, snap) {
     const away = others.filter((c) => !this.visible(c, 0) || this.coveredByPip(c));
     let target = null;
-    if (this.pip && this.pip.id && away.some((c) => c.id === this.pip.id)) target = away.find((c) => c.id === this.pip.id);
-    else if (away.length) target = away.reduce((a, c) => (c.progress > a.progress ? c : a));
+    const front = away.length ? away.reduce((a, c) => (c.progress > a.progress ? c : a)) : null;
+    if (this.pip && this.pip.id && away.some((c) => c.id === this.pip.id)) {
+      target = away.find((c) => c.id === this.pip.id);
+      // Sticky, but when the main camera stays on the danger behind, the inset
+      // moves on to whoever leads off screen.
+      if (front !== target && front.progress > target.progress + 0.01) {
+        this.pipWant = this.pipWant?.id === front.id ? { id: front.id, t: this.pipWant.t + dt } : { id: front.id, t: dt };
+        if (snap || this.pipWant.t >= FOLLOW.pipHold) target = front;
+      } else this.pipWant = null;
+    } else target = front;
     if (target) {
       if (!this.pip || this.pip.id !== target.id) this.pip = { id: target.id, x: target.x, y: target.y, alpha: this.pip ? this.pip.alpha : 0 };
       const k = snap ? 1 : 1 - Math.exp(-8 * dt);

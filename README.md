@@ -464,8 +464,8 @@ an app. Everything on the canvas has a gameplay job:
   When a racer breaks away and leaves the screen, a circular inset camera
   appears in the lower-right corner and follows it until it rejoins.
 - **Follow camera feel**: the follow cameras move like an operator, not a
-  tracker. They keep their group until another has been the bigger (or, tied,
-  the leading) group for 1.5 s; a racer leaves the group only past 190 px, and
+  tracker. They keep their group until another has been the better story for
+  1.5 s; a racer leaves the group only past 190 px, and
   racers fade into and out of the framing over about half a second (a racer
   that dies or finishes lingers a little longer). Pan and zoom are critically
   damped springs, so the camera never jumps or stops dead; the frame looks a
@@ -475,7 +475,29 @@ an app. Everything on the canvas has a gameplay job:
   still on the spot and follow a racer only once it moves away from it.
   Compared with the old tracker on 20 medium Hunter races: median pan speed
   101 → 28 px/s, fastest pan 1880 → 420 px/s, quick side-to-side swings
-  26 → 6 a minute, with the same share of racers in view (90 %).
+  26 → 6 a minute, with the same share of racers in view (90 %). No pan is
+  ever faster than 640 px/s.
+- **Tension**: the better story is the group's size plus the danger it is in.
+  A racer the purple is closing on (within 110 px, fully at 30 px) counts as
+  up to 1.8 more racers, one pressed against it a little more, and the target
+  of a Hunter attack or an Alive surge as 3 more; a blade holder closing on a
+  racer counts the same way. Danger pulls at once and lets go over about a
+  second, and the camera answers an attack after 0.15 s and a racer pressed
+  against the purple after 0.4 s instead of 1.5 s. Near the finish the group
+  about to cross pulls too (more when the first finish wins). While a racer is
+  in danger the frame keeps it off the edges, shows the purple behind it and
+  looks less far ahead. The inset then follows whoever leads off screen (after
+  1.2 s), and a group member the closest zoom can't hold gets the inset too.
+  On 30 medium Hunter races: Hunter strikes with the target on screen
+  82 → 96 %, deaths on screen 82 → 94 %, with the leader on screen or in the
+  inset as often as before (93 %).
+- **Close-up transitions**: a close-up zooms in about the spot where it
+  already is on screen (within the middle of the frame, never so far
+  off-centre that the racer or its killer is cut) and slides it across at an
+  even pace, instead of hanging back and rushing in at the end. While the shot
+  is on, the camera behind it stays with the racers at the spot, so the camera
+  pulls back out to where it went in. On-screen speed of the racer during
+  transitions (95th percentile) 720 → 480 px/s on 30 medium Hunter races.
 - **Effects**: small square fragments (3–8) for breaks and eliminations, and a
   camera shake capped at 4 px. Sound carries most of the feedback.
 - **Type**: Barlow Condensed for labels and IBM Plex Mono for numbers. Both
