@@ -2057,7 +2057,21 @@ export class Renderer {
         const ang = Math.atan2(c.vy, c.vx);
         this.drawKnife(x + Math.cos(ang) * (s / 2 + 3.5), y + Math.sin(ang) * (s / 2 + 3.5), ang, 0.95);
       }
+      if (view?.champion === c.id) this.drawCrown(x, y - s / 2 - 0.5, s);
     }
+  }
+
+  // The reigning champion's crown, standing on (x, y), for a square of size s.
+  drawCrown(x, y, s) {
+    const { ctx } = this;
+    const w = s * 0.86, h = s * 0.5, l = x - w / 2, r = x + w / 2;
+    ctx.beginPath();
+    ctx.moveTo(l, y); ctx.lineTo(l, y - h); ctx.lineTo(x - w * 0.24, y - h * 0.5); ctx.lineTo(x, y - h * 1.15);
+    ctx.lineTo(x + w * 0.24, y - h * 0.5); ctx.lineTo(r, y - h); ctx.lineTo(r, y); ctx.closePath();
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = PALETTE.ink; ctx.lineWidth = Math.max(1.4, s * 0.13); ctx.stroke();
+    ctx.fillStyle = '#ffd23f'; ctx.fill();
+    ctx.fillStyle = '#c98a12'; ctx.fillRect(l, y - h * 0.22, w, h * 0.22);
   }
 
   drawDebugWorld(sim, a) {
@@ -2143,7 +2157,7 @@ export class Renderer {
   // ---------- HUD strip ----------
   drawHud(frame) {
     const { sim, view, pres } = frame;
-    if (sim && view.hud) this.drawHudStrip(sim);
+    if (sim && view.hud) this.drawHudStrip(sim, view.champion);
     // The leader camera can leave the whole front off screen, even in a tell.
     const dz = sim?.danger;
     if (dz && !sim.ended && (dz.phase === 'tell' || dz.phase === 'surge' || dz.phase === 'strike')) {
@@ -2199,7 +2213,7 @@ export class Renderer {
       });
 
       const hasPres = pres && Object.prototype.hasOwnProperty.call(pres, 'attackBanner');
-      const banner = hasPres ? pres.attackBanner : (dz.spec && view.textOverlays && !pres?.parry && !pres?.lastWords && !pres?.lastWordsList?.length && !(pres?.closeCall && !pres.closeCall.bracketsOnly) && !pres?.hook && !pres?.callouts?.length ? { name: dz.spec.name, tier } : null);
+      const banner = hasPres ? pres.attackBanner : (dz.spec && view.textOverlays && !pres?.parry && !pres?.lastWords && !pres?.lastWordsList?.length && !(pres?.closeCall && !pres.closeCall.bracketsOnly) && !pres?.hook && !pres?.talk && !pres?.callouts?.length ? { name: dz.spec.name, tier } : null);
       if (banner && view.textOverlays) {
         const bColor = TIER_COLOR[banner.tier] || tierColor;
         this.richText([[`PURPLE: ${banner.name.toUpperCase()}  `, PALETTE.text], [banner.tier.toUpperCase(), bColor]],
@@ -2211,7 +2225,7 @@ export class Renderer {
     if (view.debug && frame.debug) this.drawDebugHud(frame.debug);
   }
 
-  drawHudStrip(sim) {
+  drawHudStrip(sim, champion = '') {
     const { ctx } = this;
     const L = 26, R = VIEW_W - 34;
     // Solid band: in follow mode the course scrolls underneath the strip.
@@ -2236,6 +2250,7 @@ export class Renderer {
       this.box(x, top, w, h);
       ctx.fillStyle = PALETTE.ink; ctx.fillRect(x + 6, top + 5, 8, 8);
       ctx.fillStyle = c.color; ctx.fillRect(x + 7, top + 6, 6, 6);
+      if (champion === c.id) this.drawCrown(x + 10, top + 5.5, 8);
       this.text(c.name, x + 19, top + h / 2 + 0.5, { size: 12, spacing: 0.8 });
       const rx = x + w - 7;
       if (!c.alive) this.text('×', rx, top + h / 2, { size: 13, align: 'right', color: PALETTE.text });
@@ -2327,6 +2342,7 @@ export class Renderer {
         ctx.globalAlpha = 1;
       });
     }
+    if (pres.talk) this.drawTalk(pres.talk);
     if (pres.parry) this.drawParryScreen(pres.parry);
     if (pres.closeCall) this.drawCloseCall(pres.closeCall);
     const avoidRects = [];
@@ -2340,6 +2356,75 @@ export class Renderer {
     else if (pres.lastWords) this.drawLastWords(pres.lastWords, avoidRects);
     if (pres.card) this.drawResult(pres.card, sim);
     if (pres.coverText) this.text(pres.coverText, cx, 170, { size: 40, align: 'center', outline: 5, spacing: 1.5 });
+  }
+
+  // Talk box under the HUD strip: the speaker's face on their side, the other one
+  // dimmed across from them. The two of a pair keep their sides for the whole talk.
+  static TALK = { x: 14, y: 122, w: VIEW_W - 28, h: 76, face: 46, size: 23, line: 25 };
+
+  drawTalk(k) {
+    const { ctx } = this;
+    const T = Renderer.TALK, { speaker: me, listener } = k;
+    const a = Math.min(k.fresh ? ease(clamp01(k.age / 0.16)) : 1, k.last ? clamp01((k.dur - k.age) / 0.16) : 1);
+    if (a <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.fillStyle = PALETTE.ink; ctx.fillRect(T.x - 2, T.y - 2, T.w + 4, T.h + 4);
+    ctx.fillStyle = '#1b1c22'; ctx.fillRect(T.x, T.y, T.w, T.h);
+    ctx.fillStyle = me.color;
+    ctx.fillRect(k.side ? T.x + T.w - 4 : T.x, T.y, 4, T.h);
+    const at = (side) => (side ? T.x + T.w - 36 : T.x + 36);
+    const talking = k.shown < k.text.length;
+    this.drawPortrait(me, at(k.side), T.y + T.h / 2 + 3 - (talking ? Math.abs(Math.sin(k.age * 13)) * 2.5 : 0), T.face, k.age);
+    if (listener) {
+      ctx.globalAlpha = a * 0.4;
+      this.drawPortrait(listener, at(1 - k.side), T.y + T.h / 2 + 5, T.face * 0.74, 0);
+      ctx.globalAlpha = a;
+    }
+    const x0 = T.x + (k.side && !listener ? 16 : 70), x1 = T.x + T.w - (k.side || listener ? 70 : 16);
+    this.text(me.name, k.side ? x1 : x0, T.y + 13, { size: 12, color: me.color, spacing: 1.4, align: k.side ? 'right' : 'left' });
+    const { rows, size } = this.talkRows(k.text, me.persona, x1 - x0);
+    const { family, weight } = this.talkFont(me.persona);
+    let y = T.y + (rows.length > 1 ? 33 : 45);
+    for (const row of rows) {
+      const n = Math.max(0, Math.min(row.text.length, k.shown - row.start));
+      if (n) this.text(row.text.slice(0, n), k.side ? x1 - row.width : x0, y, { size, family, weight });
+      y += T.line;
+    }
+    ctx.restore();
+  }
+
+  drawPortrait(def, x, y, size, age) {
+    const { ctx } = this;
+    ctx.fillStyle = PALETTE.ink; ctx.fillRect(x - size / 2 - 2, y - size / 2 - 2, size + 4, size + 4);
+    ctx.fillStyle = def.color; ctx.fillRect(x - size / 2, y - size / 2, size, size);
+    this.lwDrawFace({ x, y, size, age }, def.persona.bubble);
+    if (def.crown) this.drawCrown(x, y - size / 2 + 3, size * 0.62);
+  }
+
+  talkFont(persona) {
+    return persona.bubble === 'terminal' ? { family: FONT_MONO, weight: 600 } : { family: FONT_LABEL, weight: persona.case === 'upper' ? 700 : 600 };
+  }
+
+  // At most two rows, broken where they are most even; shrinks only if it must.
+  talkRows(text, persona, width) {
+    const { ctx } = this;
+    const { family, weight } = this.talkFont(persona);
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+    for (let size = persona.bubble === 'terminal' ? 18 : Renderer.TALK.size; ; size--) {
+      this.setFont(size, family, weight);
+      const w = (s) => ctx.measureText(s).width;
+      if (w(text) <= width) return { size, rows: [{ text, start: 0, width: w(text) }] };
+      let best = null;
+      for (let i = text.indexOf(' '); i > 0; i = text.indexOf(' ', i + 1)) {
+        const p = w(text.slice(0, i)), q = w(text.slice(i + 1)), wide = Math.max(p, q);
+        if (!best || wide < best.wide) best = { i, p, q, wide };
+      }
+      if ((best && best.wide <= width) || size <= 12) {
+        const i = best?.i ?? text.length;
+        return { size, rows: [{ text: text.slice(0, i), start: 0, width: best?.p ?? w(text) }, { text: text.slice(i + 1), start: i + 1, width: best?.q ?? 0 }] };
+      }
+    }
   }
 
   // Ivory's parry screen-space choreography: flat hit-frame punch, comic speed-lines,

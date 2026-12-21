@@ -6,6 +6,7 @@ import { Simulation } from './Simulation.js';
 import { personaById } from '../config/personas.js';
 import { planLastWords, lastOnly, tickSeconds, shotAt, babble, readTime, leaveTimeFor, MIN_TEXT_GAP } from './LastWords.js';
 import { findCloseCalls } from './CloseCalls.js';
+import { planTalks, talkAt } from './Talks.js';
 import { generateLevel } from '../generation/LevelGenerator.js';
 import { Renderer } from '../rendering/Renderer.js';
 import { Camera, FRAME } from '../rendering/Camera.js';
@@ -156,7 +157,7 @@ export class Game {
     this.seed = gen.level.seed;
     this.presetId = presetId;
     this.raceConfig = { ...gen.level.config };
-    const result = gen.result || new Simulation(this.level).runToEnd();
+    const result = this.result = gen.result || new Simulation(this.level).runToEnd();
     this.closeCalls = findCloseCalls(result, this.level);
     const full = planLastWords(result, this.raceConfig.raceMode, this.level, this.closeCalls);
     this.finishes = this.raceConfig.raceMode === 'first' ? result.log.filter((e) => e.type === 'finish').slice(0, 2) : [];
@@ -173,8 +174,16 @@ export class Game {
 
   get moments() { return this.talkPlans?.[this.view.talk] ?? this.talkPlans?.full ?? []; }
 
+  // The talk box line at the current race time, or null.
+  get talkLine() {
+    if (!this.talks?.length || this.view.talk !== 'full' || this.state !== GameState.RUNNING || this.moment || this.sim.ended) return null;
+    return talkAt(this.talks, this.sim.tick * DT + Math.min(this.acc, DT));
+  }
+
   resetRace() {
     if (!this.level) return;
+    this.talks = planTalks(this.result, this.talkPlans.full, { finish: this.finishes[0], memory: this.view.memory });
+    this.talking = null;
     this.sim = new Simulation(this.level);
     this.particles.reset(this.seed);
     this.renderer.resetTrails();
@@ -299,6 +308,12 @@ export class Game {
         const prevActive = (previous?.bubbles || []).some((b) => b && b.text && b.age >= 0 && b.age < b.dur);
         if (nowActive && !prevActive) this.lastTextStartT = this.goT;
       }
+      const line = this.talkLine;
+      if (line && dt) {
+        babble(this.bus, null, this.talking, line);
+        this.lastTextStartT = this.goT;
+      }
+      this.talking = line;
       this.updateIntensity(dt);
       if (this.sim.ended) { this.cardT = 0; this.setState(GameState.FINISHED); }
     } else if (this.state === GameState.FINISHED) {
@@ -337,7 +352,8 @@ export class Game {
     }
     for (const c of this.callouts) c.age += dt;
     this.callouts = this.callouts.filter((c) => c.age < c.dur);
-    for (const q of this.calloutQueue) q.wait += dt;
+    // A callout waits for the talk box to finish its line.
+    if (!this.talking) for (const q of this.calloutQueue) q.wait += dt;
     this.calloutQueue = this.calloutQueue.filter((q) => q.wait < 2.2);
 
     const dz = this.sim?.danger;
@@ -355,7 +371,7 @@ export class Game {
     }
 
     const hookUp = !!(this.view.hook && this.goT < HOOK.total);
-    const screenFree = !hookUp && !this.callouts.length && !this.attackBanner;
+    const screenFree = !hookUp && !this.talking && !this.callouts.length && !this.attackBanner;
     const gapOk = this.goT - this.lastTextStartT >= MIN_TEXT_GAP;
 
     // 1. Callouts (queued blade/kill/close-call lines when clear of moments and hook).
@@ -459,7 +475,7 @@ export class Game {
     const text = parts.map((p) => p[0]).join('');
     const fullDur = Math.max(dur, readTime(text) + 0.05);
     const hookUp = !!(this.view.hook && this.goT < HOOK.total);
-    if (!hookUp && !this.callouts.length && !this.attackBanner && this.goT - this.lastTextStartT >= MIN_TEXT_GAP) {
+    if (!hookUp && !this.talking && !this.callouts.length && !this.attackBanner && this.goT - this.lastTextStartT >= MIN_TEXT_GAP) {
       this.callouts = [{ parts, age: 0, dur: fullDur }];
       this.lastTextStartT = this.goT;
     } else {
@@ -641,6 +657,11 @@ export class Game {
       intro: null, countdown: null, callouts: this.callouts, card: null,
       attackBanner: this.attackBanner ? { name: this.attackBanner.name, tier: this.attackBanner.tier } : null,
     };
+    const line = this.talkLine;
+    if (line) {
+      const look = (id) => (id ? { ...contestantById(id), persona: personaById(id), crown: this.view.champion === id } : null);
+      pres.talk = { ...line, speaker: look(line.id), listener: line.solo ? null : look(line.other) };
+    }
     if (this.shot) {
       const m = this.moment;
       pres.callouts = [];

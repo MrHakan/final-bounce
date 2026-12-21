@@ -8,7 +8,7 @@ const PITCH = Object.fromEntries(CONTESTANTS.map((c) => [c.id, c.pitch]));
 export function bindSoundEvents(bus, play) {
   const p = (id) => PITCH[id] || 0;
   const off = [
-    bus.on('speech:blip', ({ id, syllable }) => play('babble', { ...personaById(id).babble, pitch: p(id), syllable }, 'babble')),
+    bus.on('speech:blip', ({ id, syllable, quiet }) => play('babble', { ...personaById(id).babble, pitch: p(id), syllable, quiet }, 'babble')),
     bus.on('contestant:bounce', (e) => play('bounce', { pitch: p(e.actor), barrier: e.on === 'barrier' }, 'bounce:' + e.actor)),
     bus.on('contestant:bumper', (e) => play('bumper', { pitch: p(e.actor) }, 'bumper:' + e.actor)),
     bus.on('contestant:collision', () => play('collision', {}, 'collision')),

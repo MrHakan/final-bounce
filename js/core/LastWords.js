@@ -771,7 +771,7 @@ export function babble(bus, moment, prev, shot) {
     if (previous >= type) continue;
     const { rate } = personaById(b.id).babble;
     for (let i = 0; i / rate < type && i / rate <= b.age; i++) {
-      if (i / rate > previous) bus.emit('speech:blip', { id: b.id, syllable: i });
+      if (i / rate > previous) bus.emit('speech:blip', { id: b.id, syllable: i, quiet: !moment });
     }
   }
 }
