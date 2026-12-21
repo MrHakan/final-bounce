@@ -4,7 +4,7 @@
 import { DT, VIEW_DEFAULTS, contestantById, resolveRaceConfig } from '../config/presets.js';
 import { Simulation } from './Simulation.js';
 import { personaById } from '../config/personas.js';
-import { planLastWords, lastOnly, tickSeconds, shotAt, babble, readTime, MIN_TEXT_GAP } from './LastWords.js';
+import { planLastWords, lastOnly, tickSeconds, shotAt, babble, readTime, leaveTimeFor, MIN_TEXT_GAP } from './LastWords.js';
 import { findCloseCalls } from './CloseCalls.js';
 import { generateLevel } from '../generation/LevelGenerator.js';
 import { Renderer } from '../rendering/Renderer.js';
@@ -83,6 +83,16 @@ const COUNTDOWN = 4 * COUNT_STEP; // 3, 2, 1, GO  (~1.2 s)
 const CARD = 1.8;
 const SLOWMO = { factor: 0.25, seconds: 0.4 };
 
+// Finish shot (First wins): the result is known up front, so the camera is on the
+// line before the racer is. It aims at where they cross, not at the bouncing racer.
+const FINISH = {
+  lead: Math.round(0.7 / DT),  // ticks before a crossing the camera leaves for the line
+  hold: Math.round(0.45 / DT), // ... and stays after it when nobody follows soon
+  stay: Math.round(1.8 / DT),  // a second place this soon after the first: wait at the line
+  travel: 0.65,                // s of screen time to get there from the last close-up
+  zoom: 2.4, minZoom: 1.7,
+};
+
 export class Game {
   constructor(canvas, bus) {
     this.canvas = canvas;
@@ -149,7 +159,10 @@ export class Game {
     const result = gen.result || new Simulation(this.level).runToEnd();
     this.closeCalls = findCloseCalls(result, this.level);
     const full = planLastWords(result, this.raceConfig.raceMode, this.level, this.closeCalls);
-    this.talkPlans = { full, last: full.map(lastOnly), off: [] };
+    this.finishes = this.raceConfig.raceMode === 'first' ? result.log.filter((e) => e.type === 'finish').slice(0, 2) : [];
+    const win = this.finishes[0];
+    const plan = (moments) => (win ? leaveTimeFor(moments, win.tick, FINISH.travel) : moments);
+    this.talkPlans = { full: plan(full), last: plan(full.map(lastOnly)), off: [] };
     this.renderer.setLevel(this.level);
     this.camera.setWorld(this.level.width, this.level.height, courseBounds(this.level), this.level.config.mapLength !== 'standard');
     this.mode = 'live';
@@ -300,7 +313,7 @@ export class Game {
     this.particles.update(this.moment ? pdt * DT / this.tickDt : pdt);
     this.updateTexts(dt);
     this.camera.closeCam = this.view.closeCam;
-    const target = this.shotTarget();
+    const target = this.shotTarget() || this.finishTarget();
     this.camera.shotSpot = target ? { x: target.cx, y: target.cy } : this.moment;
     if (this.sim) {
       this.camera.update(this.sim, this.view.camera, dt);
@@ -598,6 +611,27 @@ export class Game {
     return { cx: c.x, cy: c.y, zoom: 3.8, key: 'spk:' + m.id };
   }
 
+  // Camera target for first and second place crossing the line; null when the
+  // follow camera should run the shot. A racer still speaking goes first.
+  finishTarget() {
+    const [win, second] = this.finishes || [];
+    if (!win || !this.sim || !this.camera.mode.startsWith('follow') || this.camera.mode === 'follow-wide') return null;
+    const tick = this.sim.tick;
+    if (tick < win.tick - FINISH.lead) return null;
+    let at = [win];
+    if (second) {
+      const both = Math.min(FRAME.w * 0.6 / Math.max(1, Math.abs(win.x - second.x)), FRAME.h * 0.5 / Math.max(1, Math.abs(win.y - second.y)));
+      const soon = second.tick - win.tick <= FINISH.stay;
+      if (soon && both >= FINISH.minZoom) at = [win, second];
+      else if (tick >= (soon ? win.tick + FINISH.hold : second.tick - FINISH.lead)) at = [second];
+      else if (tick > win.tick + FINISH.hold) return null;
+      if (at.length > 1) at.zoom = Math.min(FINISH.zoom, both);
+    } else if (tick > win.tick + FINISH.hold) return null;
+    const zoom = at.zoom ?? FINISH.zoom;
+    const [cx, cy] = this.camera.clampCentre(at.reduce((s, e) => s + e.x, 0) / at.length, at.reduce((s, e) => s + e.y, 0) / at.length, zoom);
+    return { cx, cy, zoom, glide: true, key: 'finish:' + at.map((e) => e.actor).join(',') };
+  }
+
   shotCamera() {
     return this.camera.shotView();
   }
@@ -677,7 +711,7 @@ export class Game {
       const r = this.sim;
       const w = r.winner ? r.contestants.find((c) => c.id === r.winner) : null;
       const lines = w ? [`TIME ${w.finishTime.toFixed(1)}s`, `KILLS ${w.kills}`] : [`TIME ${r.time.toFixed(1)}s`];
-      pres.card = { t: this.cardT, winner: r.winner, stats: this.view.textOverlays ? { lines, seed: `SEED ${this.seed}`, cta: this.view.cta || '' } : null };
+      pres.card = { t: this.cardT, winner: r.winner, second: this.raceConfig.raceMode === 'first' ? r.finishOrder[1] || null : null, stats: this.view.textOverlays ? { lines, seed: `SEED ${this.seed}`, cta: this.view.cta || '' } : null };
     }
     return pres;
   }

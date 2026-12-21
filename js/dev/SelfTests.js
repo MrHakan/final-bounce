@@ -613,6 +613,33 @@ export const TESTS = [
     }
     return true;
   }],
+  ['Finish camera: first and second place cross the line on screen, without jumps', () => {
+    // 03, 31 and 58 have a close-up that runs right up to the win.
+    for (const n of ['03', '14', '31', '58', '01', '02', '04', '05']) {
+      const seed = `S1D2-${n}`;
+      const game = new Game({ getContext: () => null }, new EventBus());
+      const gen = game.generate(seed, resolveRaceConfig('medium', { purple: 'hunter', racers: 8 }), 'medium');
+      const due = gen.result.log.filter((e) => e.type === 'finish').slice(0, 2);
+      game.restart();
+      let prev = null;
+      for (let f = 0; game.state !== 'FINISHED' && f < 60 * 120; f++) {
+        game.update(1 / 60);
+        const camera = game.shotCamera();
+        const at = { x: camera.x + FRAME_CX / camera.zoom, y: camera.y + FRAME_CY / camera.zoom, z: camera.zoom };
+        const step = prev ? Math.hypot(at.x - prev.x, at.y - prev.y) * Math.min(at.z, prev.z) : 0;
+        if (step > 45) return `${seed}: camera jumped ${step.toFixed(1)} px at t=${game.goT.toFixed(2)}`;
+        prev = at;
+        while (due.length && game.sim.tick >= due[0].tick) {
+          const e = due.shift();
+          if (!camera.visible(e, 0)) return `${seed}: ${e.actor} finished off screen (place ${e.place})`;
+        }
+      }
+      if (due.length) return `${seed}: finish not reached`;
+      if (JSON.stringify(game.sim.result()) !== JSON.stringify(gen.result)) return `${seed}: race changed`;
+      if (game.presentation().card.second !== (gen.result.finishOrder[1] || null)) return `${seed}: wrong runner-up on the card`;
+    }
+    return true;
+  }],
   ['Text pacing: Hakan expedition seed keeps read time and spacing with no stacked texts', () => {
     const q = parseQuery('?seed=07332751835493337330&preset=expedition&n=8&p=2&ml=long&s2=1&ip=1&dmin=30&dmax=72');
     const cfg = resolveRaceConfig(q.preset, q.overrides);

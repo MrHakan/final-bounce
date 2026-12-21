@@ -521,6 +521,14 @@ an app. Everything on the canvas has a gameplay job:
   On 30 medium Hunter races: Hunter strikes with the target on screen
   82 → 96 %, deaths on screen 82 → 94 %, with the leader on screen or in the
   inset as often as before (93 %).
+- **Finish shot** (*First wins*): the camera leaves for the line 0.7 s before
+  the winner crosses and stays there for second place if it comes within 1.8 s.
+  Otherwise it goes back to the chase and returns 0.7 s before second crosses.
+  It aims at the crossing point, not the bouncing racer. If a close-up runs
+  right up to the win, its last silent part slows a little so the camera has
+  0.65 s to get there. The result card also names second place. On 60
+  eight-racer medium Hunter races: winner on screen at the line 41 → 60 of 60,
+  second place 36 → 48 of 48, videos 0.05 s longer on average.
 - **Close-up transitions**: during any moment, a critically damped spring
   (ω = 10.5 rad/s pan, 9.5 rad/s zoom; settles in ~0.4 s) centres the frame on
   the speaking racer and tracks it as it moves. When several racers speak at

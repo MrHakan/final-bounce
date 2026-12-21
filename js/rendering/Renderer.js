@@ -3684,10 +3684,16 @@ export class Renderer {
     const k = ease(clamp01(card.t / 0.3));
     this.dim(0.55 * k);
     ctx.globalAlpha = k;
-    const cx = VIEW_W / 2, y = 420;
+    const cx = VIEW_W / 2;
+    let y = 420;
     const def = card.winner ? contestantById(card.winner) : null;
     if (def) this.richText([[def.name, def.color], [' WINS', PALETTE.text]], cx, y, { size: 50, outline: 5, spacing: 1.5 });
     else this.text('NO SURVIVORS', cx, y, { size: 46, align: 'center', outline: 5, spacing: 1.5, color: '#b99ae6' });
+    if (card.second) {
+      const s = contestantById(card.second);
+      this.richText([['2ND ', PALETTE.text], [s.name, s.color]], cx, y + 40, { size: 26, outline: 4, spacing: 1.2 });
+      y += 40;
+    }
     if (card.stats) {
       card.stats.lines.forEach((l, i) => this.text(l, cx, y + 50 + i * 20, { size: 14, family: FONT_MONO, weight: 600, align: 'center', color: PALETTE.text, outline: 3 }));
       this.text(card.stats.seed, cx, y + 50 + card.stats.lines.length * 20 + 18, { size: 12, family: FONT_MONO, weight: 600, align: 'center', color: PALETTE.muted, outline: 3 });
