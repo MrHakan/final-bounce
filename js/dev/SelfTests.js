@@ -131,13 +131,43 @@ export const TESTS = [
     }
     return true;
   }],
+  ['second place and Ivory parry round-trip independently, off in old links', () => {
+    const read = (query) => {
+      const { preset, overrides } = parseQuery(query);
+      return resolveRaceConfig(preset, overrides);
+    };
+    const fresh = read('?preset=medium'), old = read('?seed=S1D1-59&preset=medium&n=8&p=2');
+    if (!fresh.decideSecond || !fresh.ivoryParry) return 'new races missing rules';
+    if (old.decideSecond !== false || old.ivoryParry !== false) return 'legacy rules changed';
+    for (const decideSecond of [true, false]) for (const ivoryParry of [true, false]) {
+      const link = buildQuery('S1D1-59', 'medium', { ...old, decideSecond, ivoryParry, parryChance: 1 });
+      const cfg = read(link), q = new URLSearchParams(link);
+      if (cfg.decideSecond !== decideSecond || cfg.ivoryParry !== ivoryParry || link.includes('parryChance') ||
+          (decideSecond && q.get('s2') !== '1') || (ivoryParry && q.get('ip') !== '1')) return link;
+    }
+    return true;
+  }],
+  ['old Hunter links reproduce eight-racer heats (7ed2a94)', () => {
+    for (const [seed, expected] of [
+      ['S1D1-59', ['orange', 4998, ['orange'], [2602, null, 3791, null, 2258, 4575, 3399, 3201]]],
+      ['S1D1-02', ['pink', 4495, ['pink', 'yellow'], [null, null, 2085, null, null, 1922, 1419, null]]],
+      ['S1D1-03', ['ivory', 3458, ['ivory'], [1860, null, 1637, 2269, 2269, 2949, null, null]]],
+    ]) {
+      const { preset, overrides } = parseQuery(`?seed=${seed}&preset=medium&n=8&p=2`);
+      const r = generateLevel(seed, resolveRaceConfig(preset, overrides)).result;
+      const deaths = r.contestants.map((c) => c.deathTime === null ? null : Math.round(c.deathTime * SIM_HZ));
+      const actual = [r.winner, r.endTick, r.finishOrder, deaths];
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) return `${seed}: ${JSON.stringify(actual)}`;
+    }
+    return true;
+  }],
   ['Alive replays are unchanged by Hunter (bece98d)', () => {
     for (const [seed, preset, expected] of [
       ['ABC123', 'medium', ['blue', 3893, ['blue', 'red'], [14.4, null, 8.8, null]]],
       ['FPS001', 'short', ['blue', 3202, ['blue'], [null, 14.475, null, 14.7]]],
       ['XL-STUDIO', 'expedition', ['orange', 13326, ['orange'], [26.95, 52.78333333333333, 26.041666666666668, null, 44.891666666666666, 26.441666666666666]]],
     ]) {
-      const r = generateLevel(seed, resolveRaceConfig(preset, { purple: 'alive' })).result;
+      const r = generateLevel(seed, resolveRaceConfig(preset, { purple: 'alive', decideSecond: false, ivoryParry: false })).result;
       const actual = [r.winner, r.endTick, r.finishOrder, r.contestants.map((c) => c.deathTime)];
       if (JSON.stringify(actual) !== JSON.stringify(expected)) return `${seed}: ${JSON.stringify(actual)}`;
     }
@@ -149,7 +179,7 @@ export const TESTS = [
       ['FPS001', 'short', ['red', 3116, ['red', 'blue'], [null, null, null, 19.8]]],
       ['XL-STUDIO', 'expedition', ['green', 16461, ['green', 'pink'], [27.691666666666666, null, null, null, null, 43.016666666666666]]],
     ]) {
-      const r = generateLevel(seed, resolveRaceConfig(preset, { purple: 'classic' })).result;
+      const r = generateLevel(seed, resolveRaceConfig(preset, { purple: 'classic', decideSecond: false, ivoryParry: false })).result;
       const actual = [r.winner, r.endTick, r.finishOrder, r.contestants.map((c) => c.deathTime)];
       if (JSON.stringify(actual) !== JSON.stringify(expected)) return `${seed}: ${JSON.stringify(actual)}`;
     }
@@ -520,6 +550,34 @@ export const TESTS = [
     if (!a.log.some((e) => e.type === strike)) return `race did not exercise ${strike}`;
     return (JSON.stringify(a) === JSON.stringify(b) && JSON.stringify(a) === JSON.stringify(c)) || 'results depend on frame dt';
   }]),
+  ['Ivory parries a lethal Hunter strike once, on screen and headless at 30, 59.94 and 144 fps', () => {
+    const game = new Game({ getContext: () => null }, new EventBus());
+    const cfg = resolveRaceConfig('medium', { racers: 8, parryChance: 1 });
+    const { level, result } = game.generate('S1D1-59', cfg);
+    const off = generateLevel('S1D1-59', { ...cfg, ivoryParry: false }).result;
+    const kill = off.log.find((e) => e.type === 'dangerDeath' && e.actor === 'ivory');
+    if (kill?.attack !== 'lunge' || kill.tick !== 3791) return 'parry off did not restore the lethal lunge';
+    const events = result.log.filter((e) => e.type === 'parry'), hit = events[0];
+    if (events.length !== 1 || hit.actor !== 'ivory' || hit.attack !== kill.attack || hit.tick !== kill.tick ||
+        !Number.isFinite(hit.x) || !Number.isFinite(hit.y)) return `unexpected parry: ${JSON.stringify(events)}`;
+    const sim = runFor(new Simulation(level), hit.time);
+    const ivory = sim.contestants.find((c) => c.id === 'ivory');
+    if (!ivory.active || ivory.x !== hit.x || ivory.y !== hit.y) return 'Ivory did not survive the hit';
+    sim.step();
+    if (!ivory.active || sim.danger.phase !== 'recover') return 'strike did not fizzle';
+    if (result.finishOrder[1] !== 'ivory' || result.endReason !== 'winner') return 'Ivory did not take second';
+    const seen = [];
+    game.bus.on('danger:parry', (e) => seen.push(e));
+    for (const [fps, speed] of [[30, 2], [59.94, 1], [144, 0.5]]) {
+      game.view.speed = speed;
+      game.restart();
+      seen.length = 0;
+      for (let i = 0; !game.sim.ended && i < fps * 60 / speed; i++) game.update(1 / fps);
+      if (JSON.stringify(seen) !== JSON.stringify(events) || JSON.stringify(game.sim.result()) !== JSON.stringify(result))
+        return `parry replay changed at ${fps} fps`;
+    }
+    return true;
+  }],
   ['Hunter rewards rarer escapes and kills, not warnings', () => {
     const cfg = resolveRaceConfig('medium');
     const { level, result } = generateLevel('SCORE', cfg);
@@ -709,6 +767,24 @@ export const TESTS = [
       if (colors.size < 4) return `${p} seed ${i}: gate colours ${[...colors].join(',')}`;
     }
     return true;
+  }],
+  ['First wins keeps the course and gives Teal time for second place', () => {
+    const { result: r, accepted } = generateLevel('S1D1-59', resolveRaceConfig('medium', { racers: 8 }), { forceTestRun: true });
+    const second = r.log.find((e) => e.type === 'finish' && e.place === 2);
+    return (accepted && r.winner === 'orange' && second?.actor === 'teal' && second.tick === 5046 &&
+      r.endTick === second.tick + 72 && r.endReason === 'winner') || `${r.finishOrder} at ${r.endTick}`;
+  }],
+  ['First wins lets Hunter catch the last challenger, then runs the short tail', () => {
+    const r = generateLevel('TKRVBC', resolveRaceConfig('medium')).result;
+    const caught = r.log.find((e) => e.type === 'dangerDeath' && e.time > r.winTime);
+    return (caught?.actor === 'blue' && caught.attack === 'lunge' && r.finishOrder.length === 1 &&
+      r.endTick === caught.tick + 72) || 'last challenger not caught';
+  }],
+  ['First wins caps the chase at 3 seconds plus the tail', () => {
+    const level = makeArena({ params: { decideSecond: true },
+      spawns: [spawn('red', 270, 270, 0), spawn('blue', 40, 40, 0, 1)] });
+    const r = new Simulation(level).runToEnd();
+    return (r.winner === 'red' && r.finishOrder.length === 1 && r.endTick === 1 + 3.6 * SIM_HZ) || `ended at ${r.endTick}`;
   }],
   ['finish detection ends the race (FIRST WINS)', () => {
     const lvl = makeArena({ finish: { x: 120 + 220, y: 200 + 100, w: 60, h: 100 } });

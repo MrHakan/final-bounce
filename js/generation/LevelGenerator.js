@@ -295,6 +295,7 @@ export function buildLevel(seed, cfg, attempt) {
     bounceBias: Math.min(0.85, PHYSICS.bounceBias * cfg.coursePull),
     weaponKills: cfg.weaponKills,
     raceMode: cfg.raceMode,
+    decideSecond: cfg.decideSecond,
     timeout: expedition ? 210 : PHYSICS.timeout,
   };
   return level;

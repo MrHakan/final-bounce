@@ -4,6 +4,8 @@ import { SIM_HZ } from '../config/presets.js';
 import { RNG } from '../core/RNG.js';
 import { DangerZone } from './DangerZone.js';
 
+const IVORY_PARRY_CHANCE = 0.005; // 0.5% per lethal strike on Ivory (Hakan); about once every 1-2 months of daily heats
+
 export const ATTACKS = [
   { id: 'lunge', name: 'Lunge', tier: 'common', weight: 60, tell: 0.75, strike: 0.3, cooldown: 5, range: 36 },
   { id: 'lash', name: 'Lash', tier: 'uncommon', weight: 25, tell: 0.85, strike: 0.35, cooldown: 5, range: 92 },
@@ -89,6 +91,15 @@ export class Hunter extends DangerZone {
     this.rng = new RNG(`${level.seed}#${level.attempt}/hunter`);
     this.spent = false;
     this.threatened = new Set();
+  }
+
+  // One roll per lethal strike, independent of the attack selection stream.
+  tryParry(tick) {
+    const { ivoryParry, parryChance = IVORY_PARRY_CHANCE } = this.level.config;
+    if (!ivoryParry || !this.rng.fork(`parry/${this.start}`).chance(parryChance)) return false;
+    // Finish simultaneous hits normally. Recovery starts on the next tick.
+    this.cut = tick - this.start;
+    return true;
   }
 
   hunt(tick, rear, canHunt) {

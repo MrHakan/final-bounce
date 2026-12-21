@@ -42,6 +42,7 @@ export const EVENT_MAP = {
   attackTell: 'danger:attackTell',
   attack: 'danger:attack',
   attackEscape: 'danger:attackEscape',
+  parry: 'danger:parry',
   finish: 'contestant:finish',
   leadChange: 'race:leadChange',
   antiStuck: 'debug:antiStuck',

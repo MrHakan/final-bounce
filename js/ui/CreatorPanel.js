@@ -16,6 +16,8 @@ const CFG_FIELDS = {
   racers: ['cfgRacers', 'number'],
   difficulty: ['cfgDifficulty', 'select'],
   raceMode: ['cfgRaceMode', 'select'],
+  decideSecond: ['cfgDecideSecond', 'buttons'],
+  ivoryParry: ['cfgIvoryParry', 'buttons'],
   complexity: ['cfgComplexity', 'select'],
   barrierDensity: ['cfgBarrierDensity', 'select'],
   mapLength: ['cfgMapLength', 'select'],
@@ -28,6 +30,14 @@ const CFG_FIELDS = {
   weaponEnabled: ['cfgWeaponEnabled', 'check'],
   validateRace: ['cfgValidateRace', 'check'],
 };
+
+function markButtons(group, value) {
+  for (const button of group.querySelectorAll('button')) {
+    const selected = (button.value === '1') === value;
+    button.classList.toggle('on', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  }
+}
 
 export class CreatorPanel {
   constructor({ game, bus, audio, recorder }) {
@@ -249,8 +259,13 @@ export class CreatorPanel {
     for (const [key, [id, kind]] of Object.entries(CFG_FIELDS)) {
       const el = $(id);
       const out = $(id + 'Out');
-      el.addEventListener(kind === 'range' ? 'input' : 'change', () => {
-        if (kind === 'check') this.draftConfig[key] = el.checked;
+      const event = kind === 'buttons' ? 'click' : kind === 'range' ? 'input' : 'change';
+      el.addEventListener(event, (e) => {
+        if (kind === 'buttons') {
+          if (!e.target.matches('button')) return;
+          this.draftConfig[key] = e.target.value === '1';
+          markButtons(el, this.draftConfig[key]);
+        } else if (kind === 'check') this.draftConfig[key] = el.checked;
         else if (kind === 'range' || kind === 'number') this.draftConfig[key] = Number(el.value);
         else this.draftConfig[key] = el.value;
         if (key === 'mapLength') {
@@ -291,7 +306,8 @@ export class CreatorPanel {
     this.showLineup();
     for (const [key, [id, kind]] of Object.entries(CFG_FIELDS)) {
       const el = $(id);
-      if (kind === 'check') el.checked = !!cfg[key];
+      if (kind === 'buttons') markButtons(el, cfg[key]);
+      else if (kind === 'check') el.checked = !!cfg[key];
       else el.value = String(cfg[key]);
       const out = $(id + 'Out');
       if (out) out.textContent = Number(cfg[key]).toFixed(2) + '×';

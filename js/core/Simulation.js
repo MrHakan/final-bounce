@@ -20,7 +20,7 @@ const CRUSH = 0.25;
 const STALL_BIAS = 0.7;
 
 const MAJOR = new Set(['weaponPickup', 'kill', 'dangerDeath', 'nearMiss', 'surgeTell', 'surge', 'surgeEscape',
-  'attackTell', 'attack', 'attackEscape',
+  'attackTell', 'attack', 'attackEscape', 'parry',
   'barrierBreak', 'finalBreak', 'finish', 'leadChange', 'weaponBreak', 'weaponLost', 'antiStuck', 'orphan', 'raceEnd']);
 
 export class Simulation {
@@ -49,6 +49,7 @@ export class Simulation {
     this.log = [];      // highlight timeline of the whole race
     this.ended = false;
     this.endTick = null;
+    this.secondDeadline = null;
     this.endReason = null;
     this.winner = null;
     this.finishOrder = [];
@@ -91,7 +92,8 @@ export class Simulation {
       count++;
     }
     if (dz.locked && (dz.active || this.hunter)) dz.locked = this.stallCols.some((col) => col.every((b) => b.alive));
-    const canHunt = dz.alive && !dz.locked && !this.winner && count > 1 &&
+    // Once a winner is safe, even a lone runner-up can be hunted.
+    const canHunt = dz.alive && !dz.locked && (this.winner ? this.secondDeadline !== null : count > 1) &&
       dz.dist > (this.stallRect?.h || 0) && !cs.some((c) => c.active && this.inStall(c));
     dz.update(this.tick, rear, canHunt);
     if (phase !== dz.phase && this.hunter) {
@@ -388,7 +390,7 @@ export class Simulation {
       }
       // A warning can bounce, not crush. A lunge cannot wipe the whole pack.
       if (gap < c.r * CRUSH && !dz.locked && dz.phase !== 'tell' && dz.phase !== 'strike' &&
-          !(dz.phase === 'surge' && this.activeCount === 1)) {
+          !(dz.phase === 'surge' && this.secondDeadline === null && this.activeCount === 1)) {
         this.kill(c, 'danger', null); return;
       }
     }
@@ -396,7 +398,11 @@ export class Simulation {
       const arrival = dz.arrival.get(f.idxAt(c.x, c.y));
       if (arrival !== undefined) {
         dz.threatened.add(c.id);
-        if (dz.phase === 'strike' && arrival <= dz.sweep && this.activeCount > 1) {
+        if (dz.phase === 'strike' && arrival <= dz.sweep && (this.secondDeadline !== null || this.activeCount > 1)) {
+          if (c.id === 'ivory' && dz.tryParry(this.tick)) {
+            this.emit('parry', { actor: c.id, attack: dz.spec.id, x: c.x, y: c.y });
+            return;
+          }
           c.deathAttack = dz.spec.id;
           this.kill(c, 'danger', null); return;
         }
@@ -459,7 +465,10 @@ export class Simulation {
     this.emit('finish', { actor: c.id, place: c.place, x: c.x, y: c.y, gap: this.danger.active ? c.dangerGap : Infinity });
     if (!this.winner) {
       this.winner = c.id;
-      if (this.params.raceMode === 'first') this.scheduleEnd(PHYSICS.postWinSeconds, 'winner');
+      if (this.params.raceMode === 'first') {
+        if (this.params.decideSecond) this.secondDeadline = this.tick + Math.round(PHYSICS.secondPlaceSeconds / DT);
+        else this.scheduleEnd(PHYSICS.postWinSeconds, 'winner');
+      }
     }
   }
 
@@ -516,7 +525,12 @@ export class Simulation {
 
   checkEnd() {
     if (this.endTick === null) {
-      if (this.activeCount === 0) this.scheduleEnd(PHYSICS.postWinSeconds, this.winner ? 'finished' : 'eliminated');
+      if (this.secondDeadline !== null) {
+        if (this.finishOrder.length >= 2 || !this.activeCount || this.tick >= this.secondDeadline) {
+          this.secondDeadline = null;
+          this.scheduleEnd(PHYSICS.postWinSeconds, 'winner');
+        }
+      } else if (this.activeCount === 0) this.scheduleEnd(PHYSICS.postWinSeconds, this.winner ? 'finished' : 'eliminated');
       else if (this.time >= this.params.timeout) this.scheduleEnd(0, 'timeout');
     }
     if (this.endTick !== null && this.tick >= this.endTick) {
