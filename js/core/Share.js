@@ -1,9 +1,10 @@
 // Shareable race links: ?seed=ABC123&preset=chaos[&d=hard&w=0...]
-// Seeded links predate attacks. Always write the mode unless it's Classic.
+// Missing keys on seeded links mean the rules in effect before each feature.
 import { DIFFICULTIES, PRESETS, RACE_DEFAULTS, TOWER, URL_KEYS, resolveRaceConfig } from '../config/presets.js';
 import { normalizeSeed } from './RNG.js';
 
 const REVERSE = Object.fromEntries(Object.entries(URL_KEYS).map(([k, v]) => [v, k]));
+const LEGACY = { purple: 'classic', decideSecond: false, ivoryParry: false };
 const OPTIONS = {
   difficulty: Object.keys(DIFFICULTIES),
   complexity: Object.keys(TOWER.standard.mid),
@@ -37,7 +38,10 @@ export function buildQuery(seed, presetId, cfg) {
       const mode = cfg.purple ?? base.purple;
       if (mode === 'hunter') q.set(short, '2');
       if (mode === 'alive') q.set(short, '1');
-    } else if (cfg[key] !== undefined && cfg[key] !== base[key]) q.set(short, encodeValue(cfg[key]));
+    } else {
+      const value = cfg[key] ?? base[key];
+      if (value !== (LEGACY[key] ?? base[key])) q.set(short, encodeValue(value));
+    }
   }
   return q.toString();
 }
@@ -47,7 +51,7 @@ export function parseQuery(search) {
   const seed = normalizeSeed(q.get('seed') || '');
   const presetRaw = q.get('preset');
   const preset = Object.hasOwn(PRESETS, presetRaw) ? presetRaw : null;
-  const overrides = seed ? { purple: 'classic' } : {};
+  const overrides = seed ? { ...LEGACY } : {};
   for (const [short, key] of Object.entries(REVERSE)) {
     if (!q.has(short)) continue;
     if (key === 'purple') {

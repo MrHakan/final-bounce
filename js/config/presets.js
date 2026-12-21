@@ -85,6 +85,8 @@ export const RACE_DEFAULTS = {
   weaponEnabled: true,
   weaponKills: 1,          // 0 = unlimited
   raceMode: 'first',       // 'first' | 'survivors'
+  decideSecond: true,      // give the runner-up time in First wins
+  ivoryParry: true,        // Hunter strikes only
   coursePull: 1.0,         // strength of the course current (0 = pure billiards)
   finalHp: 0,              // 0 = auto (1-4 by difficulty/generation)
   validateRace: true,      // headless test-run candidate layouts and reject bad ones
@@ -100,6 +102,7 @@ export const PHYSICS = {
   pull: 140,               // px/s^2 course current (only on backward-heading racers)
   bounceBias: 0.35,        // ricochet blend toward the course direction
   minAxisAngle: 0.12,      // rad; keeps contestants from endless axis-aligned ping-pong
+  secondPlaceSeconds: 3,
   postWinSeconds: 0.6,
   timeout: 75,
 };
@@ -173,6 +176,6 @@ export const VIEW_DEFAULTS = {
 export const URL_KEYS = {
   racers: 'n', difficulty: 'd', purple: 'p', dangerSpeed: 'ds', contestantSpeed: 'cs', complexity: 'cx',
   barrierDensity: 'bd', mapLength: 'ml', weaponEnabled: 'w', weaponKills: 'wk',
-  raceMode: 'rm', coursePull: 'cp', finalHp: 'hp', validateRace: 'v',
+  raceMode: 'rm', decideSecond: 's2', ivoryParry: 'ip', coursePull: 'cp', finalHp: 'hp', validateRace: 'v',
   minDuration: 'dmin', maxDuration: 'dmax',
 };

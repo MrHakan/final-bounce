@@ -53,14 +53,17 @@ export function validateStructure(level) {
 export function judgeRace(result, cfg) {
   const early = result.contestants.filter((c) => c.deathTime !== null && c.deathTime < 4).length;
   const best = Math.max(...result.contestants.map((c) => c.maxProgress));
+  // The extra chase must not reroll a course whose winner was on time.
+  const duration = cfg.raceMode === 'first' && cfg.decideSecond && result.winner
+    ? result.winTime + PHYSICS.postWinSeconds : result.duration;
   const quality = best * 50 + (result.winner ? 40 : 0) - early * 10 -
-    (result.duration > cfg.maxDuration ? (result.duration - cfg.maxDuration) : 0) -
-    (result.duration < cfg.minDuration ? (cfg.minDuration - result.duration) * 2 : 0);
+    (duration > cfg.maxDuration ? (duration - cfg.maxDuration) : 0) -
+    (duration < cfg.minDuration ? (cfg.minDuration - duration) * 2 : 0);
   if (early === result.contestants.length) return { ok: false, reason: 'everyone died immediately', quality };
   if (best < 0.3) return { ok: false, reason: 'nobody progressed', quality };
   if (result.endReason === 'timeout') return { ok: false, reason: 'timeout (stuck race)', quality };
   if (!result.winner) return { ok: false, reason: 'no winner', quality };
-  if (result.duration > cfg.maxDuration + PHYSICS.postWinSeconds) return { ok: false, reason: `too long (${result.duration.toFixed(1)}s)`, quality };
-  if (result.duration < cfg.minDuration) return { ok: false, reason: `too short (${result.duration.toFixed(1)}s)`, quality };
+  if (duration > cfg.maxDuration + PHYSICS.postWinSeconds) return { ok: false, reason: `too long (${duration.toFixed(1)}s)`, quality };
+  if (duration < cfg.minDuration) return { ok: false, reason: `too short (${duration.toFixed(1)}s)`, quality };
   return { ok: true, reason: 'ok', quality };
 }

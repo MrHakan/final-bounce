@@ -127,6 +127,10 @@ input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px;
 .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: flex-end; margin: 8px 0 2px; }
 .row .grow { flex: 1; margin: 0; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+.rule { margin: 6px 0; padding: 0; border: 0; font-size: 12px; }
+.rule legend { padding: 0 0 4px; color: var(--muted); }
+.rule .seg { display: flex; }
+.rule button { flex: 1; }
 .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
 .hint { color: var(--muted); font-size: 12px; margin: 2px 0 6px; }
 .meta { color: var(--muted); font-size: 12px; margin: 6px 0 0; font-variant-numeric: tabular-nums; word-break: break-word; }
