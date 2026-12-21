@@ -654,6 +654,28 @@ export function planLastWords(result, mode, level, calls = level ? findCloseCall
   return accepted;
 }
 
+// When the last bubble of a moment closes (screen time), so the camera may leave.
+const lastCloseOf = (m) => shotAt(m, m.start, 0).lastClose ?? clockOf(m).duration - clockOf(m).elapsed[clockOf(m).ramp];
+
+// A shot that ends right at the winning finish leaves no time to reach the line.
+// Slow its silent tail so the camera gets `seconds` of screen time to travel.
+export function leaveTimeFor(moments, tick, seconds) {
+  return moments.map((m) => {
+    if (m.start >= tick || tick - m.end > seconds / DT) return m;
+    const C = clockOf(m), n = C.costs.length, close = lastCloseOf(m);
+    const from = Math.max(0, C.elapsed.findIndex((t) => t >= close));
+    const missing = seconds - (C.duration - C.elapsed[from]) - Math.max(0, tick - m.end) * DT;
+    if (missing <= 0 || n - from < 2) return m;
+    // A smooth bump: no sudden change of speed at either end of the tail.
+    const w = C.costs.map((_, i) => (i < from ? 0 : Math.sin(Math.PI * (i - from + 0.5) / (n - from))));
+    const sum = w.reduce((a, b) => a + b, 0);
+    const costs = C.costs.map((c, i) => c + missing * w[i] / sum);
+    const elapsed = [0];
+    for (const c of costs) elapsed.push(elapsed.at(-1) + c);
+    return { ...m, clock: { ...C, costs, elapsed, duration: elapsed.at(-1) } };
+  });
+}
+
 // Compute active bubbles and camera/stamp state at screen time (tick, acc).
 export function shotAt(moment, tick, acc) {
   const C = clockOf(moment);

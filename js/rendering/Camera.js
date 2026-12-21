@@ -24,6 +24,7 @@ export const FRAME_CY = FRAME.y + FRAME.h / 2;
 const SHOT_OMEGA_POS = 10.5;
 const SHOT_OMEGA_ZOOM = 9.5;
 const SHOT_MAX_TVEL = 260;
+const GLIDE_MAX = 2100; // screen px/s, fastest trip to the finish line
 
 // Circular inset camera (screen space, logical px).
 export const PIP = { x: VIEW_W - 96, y: VIEW_H - 236, r: 68, zoom: 2.2 };
@@ -457,13 +458,17 @@ export class Camera {
       oldRelY = s.cy - ty;
       s.relVx = s.vx;
       s.relVy = s.vy;
+      // A long trip to the finish line eases: a critically damped glide peaks at
+      // dist * omega / e, kept under GLIDE_MAX px/s.
+      const dist = Math.hypot(oldRelX, oldRelY) * Math.exp(s.lz);
+      s.omega = target?.glide ? Math.min(SHOT_OMEGA_POS, GLIDE_MAX * Math.E / Math.max(1, dist)) : SHOT_OMEGA_POS;
     }
     s.key = key;
     s.prevTx = tx;
     s.prevTy = ty;
 
-    const [nextRelX, nextRelVx] = spring(oldRelX, 0, s.relVx, SHOT_OMEGA_POS, dt);
-    const [nextRelY, nextRelVy] = spring(oldRelY, 0, s.relVy, SHOT_OMEGA_POS, dt);
+    const [nextRelX, nextRelVx] = spring(oldRelX, 0, s.relVx, s.omega, dt);
+    const [nextRelY, nextRelVy] = spring(oldRelY, 0, s.relVy, s.omega, dt);
     s.cx = tx + nextRelX; s.cy = ty + nextRelY;
     s.relVx = nextRelVx; s.relVy = nextRelVy;
     s.vx = tvx + nextRelVx; s.vy = tvy + nextRelVy;
