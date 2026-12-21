@@ -138,36 +138,43 @@ Relationships give the pair lines their flavour:
 
 Every death gets a zoom-in shot:
 
-1. **Solo death.** The camera zooms to 3.8× and the race slows. The victim's
-   line types out and stays complete before the hit. In *Full*, a blade killer
-   taunts or a witness in shot reacts 0.12 s after the last words close (at most
-   1.04 s), and the camera pans just enough to keep the replier in shot.
+1. **Solo death.** The camera centres on the victim at 3.8× and follows it while
+   it talks. The line types out and stays complete before the hit. In *Full*, a
+   blade killer taunts or a witness reacts 0.12 s after the last words close,
+   and the camera glides smoothly (~0.4 s) onto the replier.
 2. **Group death.** Simultaneous deaths (consecutive hits within 0.75 s, up to a
-   1.17 s span) merge into one group shot. The camera picks a zoom (1.5×–3.35×)
-   that frames every victim. Each victim gets its own staggered bubble; the
-   layout keeps bubbles clear of each other, the racers, stamps and frame edges
-   without crossing tails.
+   1.17 s span) merge into one group shot. Bubbles stagger by 0.42 s; the camera
+   centres on the current living speakers' centroid and zooms out only as far as
+   needed (1.35×–3.35×) to keep every active speaker and bubble in frame. When a
+   speaker is eliminated or a new one starts talking, the camera glides smoothly
+   to the new centre. Tails reach their speaker without crossing other bubbles
+   or faces.
 3. **Ivory's parry.** When `result.log` contains a `parry` event
    (`{ type: 'parry', tick, actor: 'ivory', attack, x, y }`), it gets the
-   biggest moment of the race: 4.6× zoom, slow motion to 1/6.5× (~3.4 s screen
+   biggest moment of the race: 4.6× zoom, slow motion to 1/6.5× (~3.5 s screen
    time, ~2.5 s extra), a flat white-gloved slap with smear arc and impact
    starburst, a 4 px stepped recoil dent in the purple, a tilted **SLAP!**
-   stamp, and a cocky Ivory line.
+   stamp, and a cocky Ivory line 0.40 s later.
 
 Pacing and clutter control:
 
-- Full-pace solo shots run at ⅙ speed (0.73 s over 2.4 s) or ⅜ with a reply
-  (1.4 s over 3.07 s); both add 1⅔ s.
-- No per-race shot or bubble cap. Overlapping moments merge or trim cleanly at
-  shared edges; busy races (4+ moments or tight gaps) shorten non-parry clocks
-  toward a 9.2 s soft budget. Over 50 medium Hunter seeds, added slow-motion
-  time is 4.4 s median / 5.0 s p95 on 4 racers (5.0 s median / 6.6 s p95 on 8
-  racers).
+- Every shown line stays up long enough to read: at least 1.2 s and 0.25 s per
+  word in video time.
+- At most one new text starts at a time (0.35 s minimum gap). Priority order:
+  parry > deaths (group shot) > finish > close calls > replies and HUD banners.
+- Every death still gets its moment and every victim gets a line. Non-parry
+  slow-motion extra time stays within a 7.6 s budget: busy or long races drop
+  weak close calls (by rarity, then how close they were) and optional replies
+  first instead of crushing read times. Measured extra time: 3.9 s median /
+  5.3 s p95 on 50 medium Hunter 4-racer seeds, 5.4 s median / 7.5 s p95 on 50
+  medium Hunter 8-racer seeds, and 6.2 s median / 7.6 s p95 on 20 long
+  Expedition 8-racer seeds.
 - Never zooms away from a finish: in *First wins*, nothing within 0.15 s of or
   after the first finish; in *Survivors*, shots never straddle the first finish.
 - No reply when the next shot starts within 2.5 s, within 6 s of the last reply,
   or when the replier finishes during the shot.
-- One-line callouts and the attack subtitle are held back while a shot stamp is up.
+- One-line callouts and the attack subtitle are queued or held back during
+  shots, the opening title, and within 1.4–1.5 s of an upcoming shot.
 
 The seed, the speaker and the event tick pick each line; a line is never used
 twice in a race (until a pool is exhausted). Replays and exports use the same
@@ -185,18 +192,19 @@ came:
 | Alive surge | within 8 px of the flood front | RED DODGED THE SURGE |
 | Blade | within 4 px of the blade holder, and not cut | GREEN DODGED THE BLADE |
 
-Only escapes the racer survives by at least 1.5 s count. Every real close call
-plays a whoosh, a one-line callout, and gets a zoom-in shot (clear of a finish):
+Only escapes the racer survives by at least 1.5 s count. Close calls clear of a
+finish, death or parry are ranked by attack tier and smallest gap, and kept
+while within the 7.6 s race budget (overlapping close calls within 0.55 s pick
+the closest/rarest escaper):
 
-- A solo close call slows to ¼ into the miss (102 ticks over 2.2 s, 1.35 s
-  extra) at 2.6× zoom so the attack stays in shot. Close calls within 0.45 s of
-  each other merge into one shot; a close call within 0.4 s of a death attaches
-  to that death shot.
-- A **CLOSE CALL!** stamp slams in, tinted by the attack's rarity, with
-  lock-on brackets on every escaper.
-- Each escaper says one line from `js/config/phew.js` (272 lines): `phew` for
-  any close call, `big` for the Jaws, a Tidal wave or the Eruption, `dodge` for
-  a blade. *Last words only* keeps the shot without the line; *Off* drops it.
+- A close call slows into the miss (~1.2 s extra) at 2.6× zoom centred on the
+  escaper.
+- A **CLOSE CALL!** stamp slams in naming that escaper, tinted by the attack's
+  rarity, with lock-on brackets on the racer.
+- 0.38 s after the stamp, that same racer says one line from `js/config/phew.js`
+  (272 lines): `phew` for any close call, `big` for the Jaws, a Tidal wave or
+  the Eruption, `dodge` for a blade. *Last words only* keeps the shot without the
+  line; *Off* drops the shot and shows one-line callouts instead.
 
 ## Seeds and determinism
 
@@ -513,15 +521,15 @@ an app. Everything on the canvas has a gameplay job:
   On 30 medium Hunter races: Hunter strikes with the target on screen
   82 → 96 %, deaths on screen 82 → 94 %, with the leader on screen or in the
   inset as often as before (93 %).
-- **Close-up transitions**: a close-up zooms in about the spot where it
-  already is on screen (within the middle of the frame, never so far
-  off-centre that any framed racer or its killer is cut) and slides it across at
-  an even pace, instead of hanging back and rushing in at the end. Group shots
-  fit all simultaneous victims (1.5×–3.35×) and back off smoothly if live racers
-  spread wider; parry shots push to 4.6× aimed slightly into the purple impact.
-  While the shot is on, the camera behind it stays with the racers at the spot,
-  so the camera pulls back out to where it went in. On-screen speed of the racer
-  during transitions (95th percentile) 720 → 480 px/s on 30 medium Hunter races.
+- **Close-up transitions**: during any moment, a critically damped spring
+  (ω = 10.5 rad/s pan, 9.5 rad/s zoom; settles in ~0.4 s) centres the frame on
+  the speaking racer and tracks it as it moves. When several racers speak at
+  once, the camera centres on the living speakers' centroid and zooms out only
+  as far as needed (1.35×–3.35×) to keep every speaker and bubble in frame.
+  When the speaker set changes (someone is eliminated, a new bubble opens, a
+  reply starts) or when a moment begins or ends, the camera glides smoothly
+  with no jump. While the shot is on, the follow camera underneath stays with
+  the racers at the spot so the pull-out lands cleanly.
 - **Effects**: small square fragments (3–8) for breaks and eliminations, and a
   camera shake capped at 4 px. Sound carries most of the feedback.
 - **Type**: Barlow Condensed for labels and IBM Plex Mono for numbers. Both

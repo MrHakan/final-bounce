@@ -8,16 +8,31 @@ import { Camera, FRAME } from '../rendering/Camera.js';
 import { Simulation } from './Simulation.js';
 import { hashSeed } from './RNG.js';
 
-const REPLY_GAP = 0.12, REPLY_DURATION = 1.04;
+const REPLY_GAP = 0.12;
 const CLUSTER_GAP = 90;       // 0.75 s: consecutive deaths within this merge into a group shot
 const MAX_CLUSTER_SPAN = 140; // 1.17 s: cap single cluster span so long chains split cleanly
-const NEAR_CLUSTER_GAP = 54;  // 0.45 s: overlapping close calls merge into one shot
-const ATTACH_GAP = 48;        // 0.40 s: close call during a death/group shot attaches to it
+const NEAR_CLUSTER_GAP = 66;  // 0.55 s: overlapping close calls merge into one shot
+const ATTACH_GAP = 60;        // 0.50 s: close call during a death/group/parry shot yields to it
 const FINISH_GUARD = 18;      // 0.15 s: never zoom away from a winning finish
-const SOFT_BUDGET = 9.2;      // soft cap (s) on non-parry slow-motion extra time per race
+const SOFT_BUDGET = 7.6;      // cap (s) on non-parry slow-motion extra time per race
 const NEAR_ZOOM = 2.6;
 const PARRY_ZOOM = 4.6;
 const MAX_TICK_DV = 0.095;    // keeps every generated clock smooth (|dv| < 0.1 per tick)
+
+export const MIN_READ_S = 1.2;
+export const WORD_READ_S = 0.25;
+export const MIN_TEXT_GAP = 0.35; // minimum video seconds between two new texts starting
+
+export function wordCount(text) {
+  return (text || '').trim().split(/\s+/).filter(Boolean).length;
+}
+
+export function readTime(text) {
+  return Math.max(MIN_READ_S, wordCount(text) * WORD_READ_S);
+}
+
+// Small framing margin above readTime so frame quantization (even at 30 fps) never dips below it.
+const bubbleDurFor = (text) => readTime(text) + 0.06;
 
 function smooth(t) {
   t = Math.min(1, Math.max(0, t));
@@ -59,18 +74,18 @@ function clock(before, after, ramp, speed, open, type, linger) {
 }
 
 // Default clocks at full pace (pace = 1).
-const SOLO = clock(56, 32, 28, 1 / 6, 0.5, 0.55, 0.2);
-const DUET = clock(78, 90, 33, 3 / 8, 0.4, 0.35, 0.16);
-const NEAR = clock(42, 60, 30, 1 / 4, 0, 0.4, 0);
+const SOLO = clock(56, 32, 28, 1 / 6, 0.34, 0.5, 0.22);
+const DUET = clock(78, 108, 33, 0.415, 0.24, 0.35, 0.18);
+const NEAR = clock(38, 104, 26, 0.41, 0, 0.36, 0);
 NEAR.zoomIn = NEAR.elapsed[NEAR.before] * 0.8;
-NEAR.open = NEAR.elapsed[NEAR.before] + 0.12;
-NEAR.close = NEAR.open + 1.0;
+NEAR.open = NEAR.elapsed[NEAR.before] + 0.38;
+NEAR.close = Math.min(NEAR.duration - 0.14, NEAR.open + 1.32);
 
 // Ivory's parry: the biggest moment of the video — deepest zoom and slowest slap.
-const PARRY = clock(44, 68, 34, 1 / 6.5, 0, 0.38, 0);
+const PARRY = clock(44, 72, 34, 1 / 6.5, 0, 0.38, 0);
 PARRY.zoomIn = PARRY.elapsed[PARRY.before] * 0.72;
-PARRY.open = PARRY.elapsed[PARRY.before] + 0.36;
-PARRY.close = Math.max(PARRY.open + 1.15, PARRY.duration - PARRY.elapsed[PARRY.ramp] * 0.45);
+PARRY.open = PARRY.elapsed[PARRY.before] + 0.40;
+PARRY.close = Math.max(PARRY.open + 1.32, PARRY.duration - PARRY.elapsed[PARRY.ramp] * 0.38);
 
 const clockOf = (moment) => moment.clock ?? (moment.kind === 'parry' ? PARRY : moment.kind === 'near' ? NEAR : moment.reply ? DUET : SOLO);
 export const momentExtra = (moment) => clockOf(moment).duration - clockOf(moment).costs.length * DT;
@@ -148,166 +163,157 @@ function framePoints(points, maxZoom, minZoom = 1.5) {
   return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, zoom: Math.max(minZoom, Math.min(maxZoom, zx, zy)) };
 }
 
+// Binary-search plateau speed in [lo, hi] so predicate(clock) holds with minimal extra time.
+function solveClock(before, after, ramp, lo, hi, open, type, linger, ok) {
+  let a = lo, b = hi, best = null;
+  for (let it = 0; it < 14; it++) {
+    const mid = (a + b) * 0.5;
+    const c = clock(before, after, ramp, mid, open, type, linger);
+    if (ok(c)) { best = c; a = mid; }
+    else b = mid;
+  }
+  return best || clock(before, after, ramp, lo, open, type, linger);
+}
+
 // Build a clock for any moment given pace (0.42..1) and optional trimmed bounds.
+// Every shown line is guaranteed >= readTime(text) (+ small frame buffer).
 function makeMomentClock(m, pace = 1, maxBefore = Infinity, maxAfter = Infinity) {
   const span = m.lastTick - m.firstTick;
   if (m.kind === 'parry') {
+    const need = bubbleDurFor(m.text);
     const before = Math.min(PARRY.before, maxBefore);
     const after = Math.min(PARRY.after, maxAfter);
-    if (before === PARRY.before && after === PARRY.after) return PARRY;
-    const c = clock(before, after, Math.min(PARRY.ramp, before, after), PARRY.speed, 0, PARRY.type, 0);
+    const ramp = Math.min(PARRY.ramp, Math.floor((before + after) / 2));
+    const check = (c) => c.duration - c.elapsed[c.before] >= 0.40 + need + 0.18;
+    const base = before === PARRY.before && after === PARRY.after
+      ? PARRY
+      : clock(before, after, ramp, PARRY.speed, 0, PARRY.type, 0);
+    const c = check(base)
+      ? (base === PARRY ? { ...PARRY } : base)
+      : solveClock(before, after, ramp, 1 / 7.5, PARRY.speed, 0, PARRY.type, 0, check);
     c.zoomIn = c.elapsed[c.before] * 0.72;
-    c.open = c.elapsed[c.before] + 0.36;
-    c.close = Math.max(c.open + 0.9, c.duration - c.elapsed[c.ramp] * 0.45);
+    c.open = c.elapsed[c.before] + 0.40;
+    c.close = Math.min(c.duration - 0.14, Math.max(c.open + need, c.duration - c.elapsed[c.ramp] * 0.36));
     return c;
   }
   if (m.kind === 'near') {
-    const k = m.escapers?.length || 1;
-    const baseBefore = Math.round(lerp(28, NEAR.before, pace));
-    const baseAfter = Math.round(lerp(38, NEAR.after, pace));
-    const before = Math.min(maxBefore, Math.max(1, baseBefore));
-    const after = Math.min(maxAfter, Math.max(1, baseAfter));
-    if (pace === 1 && span === 0 && k === 1 && before === NEAR.before && after === NEAR.after) return NEAR;
+    const need = bubbleDurFor(m.text);
+    const before = Math.min(maxBefore, Math.max(1, Math.round(lerp(32, NEAR.before, pace))));
+    const after = Math.min(maxAfter, Math.max(1, Math.round(lerp(88, NEAR.after, pace))));
     const totalAfter = span + after;
-    const ramp = Math.min(30, Math.floor((before + totalAfter) / 2));
-    let speed = lerp(0.42, 1 / 4, pace);
-    if (k > 1 || span > 0) {
-      const targetDur = lerp(1.5, 2.25, pace) + lerp(0.2, 0.35, pace) * Math.min(k - 1, 2) + span * DT * 0.35;
-      let lo = 1 / 5, hi = 0.58;
-      for (let it = 0; it < 12; it++) {
-        const mid = (lo + hi) * 0.5;
-        if (clock(before, totalAfter, ramp, mid, 0, 0.35, 0).duration > targetDur) lo = mid; else hi = mid;
-      }
-      speed = (lo + hi) * 0.5;
-    }
-    const type = lerp(0.28, 0.4, pace);
-    const c = clock(before, totalAfter, ramp, speed, 0, type, 0);
+    const ramp = Math.min(26, Math.floor((before + totalAfter) / 2));
+    const type = lerp(0.32, 0.38, pace);
+    const stampToBubble = 0.38; // >= MIN_TEXT_GAP after CLOSE CALL! stamp
+    const wantPost = stampToBubble + need + 0.18;
+    const c = solveClock(before, totalAfter, ramp, 0.18, 0.56, 0, type, 0, (probe) => (
+      probe.duration - probe.elapsed[probe.before] >= wantPost
+    ));
     c.zoomIn = c.elapsed[c.before] * 0.8;
-    c.open = c.elapsed[c.before] + lerp(0.08, 0.12, pace);
-    c.close = Math.min(c.duration - c.elapsed[c.ramp] * 0.4, c.open + lerp(0.75, 1.0, pace));
+    c.open = c.elapsed[c.before] + stampToBubble;
+    c.close = Math.min(c.duration - 0.12, c.open + need);
     return c;
-  }
-  if (m.kind === 'parry' && m.victims?.length) {
-    for (const v of m.victims) {
-      const rel = Math.max(0, Math.min(C.costs.length, v.tick - m.start));
-      const deathT = C.elapsed[rel];
-      const type = 0.34;
-      const open = Math.max(0.28, Math.min(deathT - type - 0.35, C.open - 0.25));
-      v.open = open;
-      v.close = Math.min(endClear, Math.max(deathT + 0.3, open + 0.95));
-      v.type = type;
-    }
   }
   if (m.kind === 'group') {
     const k = m.victims.length;
-    const before = Math.min(maxBefore, Math.max(1, Math.round(lerp(34, 50, pace))));
-    const after = Math.min(maxAfter, Math.max(1, Math.round(lerp(24, 34, pace))));
+    const stagger = 0.42; // >= MIN_TEXT_GAP between consecutive bubbles opening
+    const open0 = 0.28;
+    const type = 0.36;
+    let needEnd = 0;
+    for (let j = 0; j < k; j++) {
+      needEnd = Math.max(needEnd, open0 + j * stagger + bubbleDurFor(m.victims[j].text));
+    }
+    const targetDur = Math.max(2.05, needEnd + 0.26);
+    const before = Math.min(maxBefore, Math.max(1, Math.round(lerp(42, 50, pace))));
+    const after = Math.min(maxAfter, Math.max(1, Math.round(lerp(30, 38, pace))));
     const totalAfter = span + after;
     const ramp = Math.min(28, Math.floor((before + totalAfter) / 2));
-    const targetDur = lerp(1.55, 2.35, pace) + lerp(0.22, 0.36, pace) * Math.min(k - 1, 3) + span * DT * 0.35;
-    // Binary-search plateau speed in [1/6, 0.58] to hit targetDur cleanly.
-    let lo = 1 / 6, hi = 0.58;
-    for (let it = 0; it < 12; it++) {
-      const mid = (lo + hi) * 0.5;
-      const probe = clock(before, totalAfter, ramp, mid, 0.36, 0.4, 0.2);
-      if (probe.duration > targetDur) lo = mid; else hi = mid;
-    }
-    const speed = (lo + hi) * 0.5;
-    const open = lerp(0.26, 0.38, pace);
-    const type = lerp(0.3, 0.42, pace);
-    const c = clock(before, totalAfter, ramp, speed, open, type, 0.2);
+    const c = solveClock(before, totalAfter, ramp, 0.15, 0.62, open0, type, 0.22, (probe) => (
+      probe.duration >= targetDur && probe.elapsed[probe.before] >= open0 + type + 0.48
+    ));
     c.zoomIn = Math.min(c.open, c.elapsed[c.before] * 0.72);
     return c;
   }
   // Single death ('death')
   if (m.reply) {
-    const before = Math.min(maxBefore, Math.max(1, Math.round(lerp(50, DUET.before, pace))));
-    const after = Math.min(maxAfter, Math.max(1, Math.round(lerp(56, DUET.after, pace))));
-    if (pace === 1 && before === DUET.before && after === DUET.after) return DUET;
-    const speed = lerp(0.5, 3 / 8, pace);
-    const open = lerp(0.28, DUET.open, pace);
-    const type = lerp(0.26, DUET.type, pace);
-    const c = clock(before, after, Math.min(DUET.ramp, before, after), speed, open, type, lerp(0.12, 0.16, pace));
-    if (c.open + c.type > c.elapsed[c.before] - 0.42) {
-      c.open = Math.max(0.16, c.elapsed[c.before] - c.type - 0.48);
-    }
+    const needV = bubbleDurFor(m.text);
+    const needR = bubbleDurFor(m.reply.text);
+    const before = Math.min(maxBefore, Math.max(1, Math.round(lerp(66, DUET.before, pace))));
+    const after = Math.min(maxAfter, Math.max(1, Math.round(lerp(96, DUET.after, pace))));
+    const ramp = Math.min(DUET.ramp, Math.floor((before + after) / 2));
+    const open = 0.22;
+    const type = 0.35;
+    const linger = 0.18;
+    const ok = (probe) => {
+      const deathT = probe.elapsed[probe.before];
+      if (deathT < open + type + 0.64) return false;
+      const vClose = Math.max(deathT + linger, open + needV);
+      const rOpen = vClose + REPLY_GAP;
+      return probe.duration - 0.14 >= rOpen + needR;
+    };
+    const c = solveClock(before, after, ramp, 0.18, 0.52, open, type, linger, ok);
+    const deathT = c.elapsed[c.before];
+    c.close = Math.max(deathT + linger, open + needV);
+    const rOpen = c.close + REPLY_GAP;
+    c.replyDur = Math.max(needR, Math.min(needR + 0.06, c.duration - 0.12 - rOpen));
     return c;
   }
-  const before = Math.min(maxBefore, Math.max(1, Math.round(lerp(36, SOLO.before, pace))));
-  const after = Math.min(maxAfter, Math.max(1, Math.round(lerp(20, SOLO.after, pace))));
-  if (pace === 1 && before === SOLO.before && after === SOLO.after) return SOLO;
-  const speed = lerp(0.36, 1 / 6, pace);
-  const open = lerp(0.3, SOLO.open, pace);
-  const type = lerp(0.3, SOLO.type, pace);
-  const c = clock(before, after, Math.min(SOLO.ramp, before, after), speed, open, type, lerp(0.14, 0.2, pace));
-  if (c.open + c.type > c.elapsed[c.before] - 0.45) {
-    c.open = Math.max(0.16, c.elapsed[c.before] - c.type - 0.52);
+  const need = bubbleDurFor(m.text);
+  const before = Math.min(maxBefore, Math.max(1, Math.round(lerp(46, SOLO.before, pace))));
+  const after = Math.min(maxAfter, Math.max(1, Math.round(lerp(24, SOLO.after, pace))));
+  const ramp = Math.min(SOLO.ramp, Math.floor((before + after) / 2));
+  const open = lerp(0.22, SOLO.open, pace);
+  const type = lerp(0.36, SOLO.type, pace);
+  const linger = lerp(0.18, 0.22, pace);
+  if (pace === 1 && before === SOLO.before && after === SOLO.after && SOLO.close - SOLO.open >= need) {
+    return SOLO;
   }
+  const maxSpd = lerp(0.46, 1 / 6, pace);
+  const c = solveClock(before, after, ramp, 1 / 6, Math.max(1 / 6, maxSpd), open, type, linger, (probe) => {
+    const deathT = probe.elapsed[probe.before];
+    if (deathT < open + type + 0.64) return false;
+    const closeT = Math.max(deathT + linger, open + need);
+    return probe.duration - 0.12 >= closeT;
+  });
+  c.close = Math.min(c.duration - 0.12, Math.max(c.elapsed[c.before] + linger, open + need));
   return c;
 }
 
-// Compute deterministic staggered open/close timings for group victims and any attached escapers.
+// Compute deterministic staggered open/close timings for group victims and parry victims.
 function scheduleBubbles(m) {
   const C = m.clock;
-  const endClear = C.duration - C.elapsed[C.ramp] * 0.42;
+  const endClear = C.duration - 0.14;
   if (m.kind === 'parry' && m.victims?.length) {
+    const hitT = C.elapsed[C.before];
+    let prevOpen = -Infinity;
     for (const v of m.victims) {
-      const rel = Math.max(0, Math.min(C.costs.length, v.tick - m.start));
-      const deathT = C.elapsed[rel];
+      const need = bubbleDurFor(v.text);
       const type = 0.34;
-      const open = Math.max(0.28, Math.min(deathT - type - 0.35, C.open - 0.25));
+      let open = Math.max(0.24, prevOpen + 0.42);
+      // Stay >= MIN_TEXT_GAP clear of SLAP! stamp (hitT) and Ivory's line (C.open).
+      if (Math.abs(open - hitT) < MIN_TEXT_GAP + 0.03) open = hitT + MIN_TEXT_GAP + 0.04;
+      if (Math.abs(open - C.open) < MIN_TEXT_GAP + 0.03) open = C.open + MIN_TEXT_GAP + 0.04;
       v.open = open;
-      v.close = Math.min(endClear, Math.max(deathT + 0.3, open + 0.95));
+      v.close = Math.min(endClear, Math.max(open + need, C.elapsed[Math.max(0, Math.min(C.costs.length, v.tick - m.start))] + 0.24));
       v.type = type;
+      prevOpen = open;
     }
   }
   if (m.kind === 'group') {
     const k = m.victims.length;
-    const stagger = Math.min(0.28, Math.max(0.16, 0.82 / k));
-    const type = Math.min(0.42, C.type);
-    const maxHold = k >= 5 ? 1.1 : 1.75;
+    const stagger = 0.42;
+    const type = Math.min(0.38, C.type);
     let prevOpen = -Infinity;
     for (let j = 0; j < k; j++) {
       const v = m.victims[j];
+      const need = bubbleDurFor(v.text);
       const rel = Math.max(0, Math.min(C.costs.length, v.tick - m.start));
       const deathT = C.elapsed[rel];
-      // Aim to open ~0.9s before this victim's death (staggered when deaths are simultaneous).
-      const ideal = Math.max(C.open, deathT - type - 0.58);
-      let open = j === 0 ? C.open : Math.max(prevOpen + 0.16, Math.min(ideal, Math.max(C.open + j * stagger, deathT - type - 0.9)));
-      open = Math.min(open, Math.max(C.open, endClear - type - 0.52));
-      if (j > 0 && open < prevOpen + 0.12) open = Math.min(endClear - 0.52, prevOpen + 0.12);
-      const close = Math.min(endClear, Math.max(deathT + 0.34, open + type + 0.72), open + maxHold);
+      const open = j === 0 ? C.open : prevOpen + stagger;
+      const close = Math.min(endClear, Math.max(deathT + 0.26, open + need));
       v.open = open;
-      v.close = Math.max(open + 0.45, close);
+      v.close = Math.max(open + need, close);
       v.type = type;
       prevOpen = open;
-    }
-  }
-  if (m.kind === 'near' && m.escapers?.length > 1) {
-    const k = m.escapers.length;
-    const type = C.type;
-    let prevOpen = -Infinity;
-    for (let j = 0; j < k; j++) {
-      const e = m.escapers[j];
-      const rel = Math.max(0, Math.min(C.costs.length, e.tick - m.start));
-      const missT = C.elapsed[rel];
-      let open = j === 0 ? missT + 0.1 : Math.max(prevOpen + 0.18, missT + 0.1);
-      open = Math.min(open, Math.max(0.2, endClear - 0.6));
-      const close = Math.min(endClear, open + 0.95);
-      e.open = open;
-      e.close = Math.max(open + 0.45, close);
-      e.type = type;
-      prevOpen = open;
-    }
-  } else if (m.escapers?.length && (m.kind === 'death' || m.kind === 'group')) {
-    // Attached close-call escapers inside a death/group shot: brief quip after their brush.
-    for (const e of m.escapers) {
-      const rel = Math.max(0, Math.min(C.costs.length, e.tick - m.start));
-      const missT = C.elapsed[rel];
-      const open = Math.min(Math.max(C.open + 0.22, missT + 0.08), Math.max(C.open, endClear - 0.55));
-      e.open = open;
-      e.close = Math.max(open + 0.42, Math.min(endClear, open + 0.9));
-      e.type = Math.min(0.32, C.type);
     }
   }
 }
@@ -332,7 +338,7 @@ export function lastOnly(m) {
   const stripped = {
     ...m,
     reply: null,
-    escapers: m.escapers?.map((e) => ({ ...e, text: null })),
+    escapers: [],
   };
   if (m.kind === 'death' && m.reply) {
     const maxBefore = m.firstTick - m.start;
@@ -361,7 +367,18 @@ export function planLastWords(result, mode, level, calls = level ? findCloseCall
   const endCap = win ? win.tick : result.endTick;
   const cutoff = win ? win.tick - FINISH_GUARD : result.endTick;
 
-  // 1. Parries (Ivory's slap): highest priority, read from result.log.
+  // Bounds helper: respect start >= 1, end <= endCap, and never straddle a finish.
+  const boundsFor = (m) => {
+    let minStart = 1;
+    let maxEnd = endCap;
+    if (firstFinish && mode !== 'first') {
+      if (m.lastTick < firstFinish.tick) maxEnd = Math.min(maxEnd, firstFinish.tick);
+      else if (m.firstTick >= firstFinish.tick) minStart = Math.max(minStart, firstFinish.tick);
+    }
+    return { maxBefore: Math.max(1, m.firstTick - minStart), maxAfter: Math.max(1, maxEnd - m.lastTick) };
+  };
+
+  // 1. Priority 5 — Parries (Ivory's slap): always kept.
   const rawParries = result.log.filter((e) => e.type === 'parry' && e.tick >= 1 && e.tick < cutoff &&
     (!firstFinish || Math.abs(e.tick - firstFinish.tick) >= FINISH_GUARD));
   const parryMoments = rawParries.map((e) => {
@@ -382,11 +399,11 @@ export function planLastWords(result, mode, level, calls = level ? findCloseCall
       stamp: 'SLAP!',
       zoom: PARRY_ZOOM,
       victims: [],
+      escapers: [],
     };
   });
 
-  // 2. Deaths: cluster simultaneous/close deaths into group shots so every victim speaks.
-  // Any death happening right inside a parry strike attaches to the parry shot so it never cuts the parry short.
+  // 2. Priority 4 — Deaths: every death gets its moment (clustered when close), never dropped.
   const rawDeaths = result.log.filter((e) => (e.type === 'kill' || e.type === 'dangerDeath') &&
     e.tick >= 1 && e.tick < cutoff &&
     (!firstFinish || mode === 'first' || Math.abs(e.tick - firstFinish.tick) >= 12));
@@ -461,8 +478,10 @@ export function planLastWords(result, mode, level, calls = level ? findCloseCall
         victims,
         escapers: [],
         reply: null,
+        _candidateReply: null,
         zoom: 3.8,
       };
+      // Determine candidate reply now (while shadow is at this tick), but attach only in Priority 1 pass.
       const end = v.tick + DUET.after;
       const nextStart = nextClusterTick - DUET.before;
       const crossesFinish = firstFinish && v.tick < firstFinish.tick && end >= firstFinish.tick;
@@ -470,7 +489,7 @@ export function planLastWords(result, mode, level, calls = level ? findCloseCall
           end <= endCap && !crossesFinish) {
         const speaker = v.killer || witness(result, group[0], shadow?.contestants ?? []);
         if (speaker && !result.log.some((f) => f.type === 'finish' && f.actor === speaker && f.tick <= end)) {
-          m.reply = { id: speaker, text: chooseLine(result.seed, v.tick, speaker, v.killer ? 'taunt' : 'react', v.id, used) };
+          m._candidateReply = { id: speaker, text: chooseLine(result.seed, v.tick, speaker, v.killer ? 'taunt' : 'react', v.id, used) };
           nextReply = v.tick + 6 * SIM_HZ;
         }
       }
@@ -496,120 +515,23 @@ export function planLastWords(result, mode, level, calls = level ? findCloseCall
     }
   }
 
-  // 3. Close calls: every real close call gets a zoom-in (attaching to a simultaneous
-  // death/group shot if it happens during the same strike, or merging overlapping ones).
-  const validCalls = (calls || []).filter((c) => {
-    if (c.tick < 1 || c.tick >= cutoff) return false;
-    if (firstFinish && Math.abs(c.tick - firstFinish.tick) < FINISH_GUARD) return false;
-    if (result.log.some((f) => f.type === 'finish' && f.actor === c.id && f.tick <= c.tick + 30)) return false;
-    if (parryMoments.some((p) => p.id === c.id && Math.abs(p.tick - c.tick) <= 60)) return false;
-    return true;
-  }).sort((a, b) => a.tick - b.tick || b.rank - a.rank || a.gap - b.gap);
-
-  const standaloneCalls = [];
-  for (const c of validCalls) {
-    // If a close call happens right inside a parry window, parry owns the spotlight.
-    const nearParry = parryMoments.find((p) => Math.abs(p.tick - c.tick) <= ATTACH_GAP);
-    if (nearParry) continue;
-    // If a close call happens during the same strike/moment as a death/group shot, attach it!
-    const host = deathMoments.find((dm) => c.tick >= dm.firstTick - ATTACH_GAP && c.tick <= dm.lastTick + ATTACH_GAP);
-    if (host) {
-      const text = choosePhew(result.seed, c, used);
-      host.escapers.push({ ...c, text });
-      // Widen group/death zoom if needed so the escaper is also framed when close.
-      const pts = [...host.victims, ...host.escapers];
-      const framed = framePoints(pts, host.kind === 'group' ? 3.35 : 3.5, 1.6);
-      host.zoom = Math.min(host.zoom, framed.zoom);
-      continue;
+  // Helper to apply clocks and resolve any adjacent boundary overlaps among a sorted list.
+  const buildList = (list, paces) => {
+    for (let i = 0; i < list.length; i++) {
+      const { maxBefore, maxAfter } = boundsFor(list[i]);
+      applyClock(list[i], paces[i], maxBefore, maxAfter);
     }
-    standaloneCalls.push(c);
-  }
-
-  // Merge overlapping standalone close calls into group near-miss shots.
-  const nearClusters = [];
-  for (const c of standaloneCalls) {
-    const prev = nearClusters.at(-1);
-    const sameSideOfFinish = !firstFinish || !prev ||
-      (prev[0].tick < firstFinish.tick) === (c.tick < firstFinish.tick);
-    if (prev && sameSideOfFinish &&
-        c.tick - prev.at(-1).tick <= NEAR_CLUSTER_GAP &&
-        c.tick - prev[0].tick <= MAX_CLUSTER_SPAN) {
-      prev.push(c);
-    } else {
-      nearClusters.push([c]);
-    }
-  }
-
-  const nearMoments = nearClusters.map((group) => {
-    // Primary escaper for stamp: rarest attack, then narrowest gap.
-    const primary = [...group].sort((a, b) => b.rank - a.rank || a.gap - b.gap || a.tick - b.tick)[0];
-    const escapers = group.map((c) => ({ ...c, text: choosePhew(result.seed, c, used) }));
-    const primWithText = escapers.find((e) => e.id === primary.id && e.tick === primary.tick) || escapers[0];
-    const framed = group.length > 1 ? framePoints(group, NEAR_ZOOM, 1.6) : { x: primary.x, y: primary.y, zoom: NEAR_ZOOM };
-    return {
-      kind: 'near',
-      id: primary.id,
-      attack: primary.attack,
-      tier: primary.tier,
-      tick: primary.tick,
-      firstTick: group[0].tick,
-      lastTick: group.at(-1).tick,
-      x: framed.x,
-      y: framed.y,
-      by: primary.by ?? null,
-      text: primWithText.text,
-      escapers,
-      zoom: framed.zoom,
-    };
-  });
-
-  // 4. Combine all moments, sort by tick, enforce boundaries and non-overlap, and pace to budget.
-  const moments = [...parryMoments, ...deathMoments, ...nearMoments]
-    .sort((a, b) => a.firstTick - b.firstTick || a.lastTick - b.lastTick);
-  if (!moments.length) return [];
-
-  // Bounds helper: respect start >= 1, end <= result.endTick, and never straddle a finish.
-  const boundsFor = (m) => {
-    let minStart = 1;
-    let maxEnd = endCap;
-    if (firstFinish && mode !== 'first') {
-      if (m.lastTick < firstFinish.tick) maxEnd = Math.min(maxEnd, firstFinish.tick);
-      else if (m.firstTick >= firstFinish.tick) minStart = Math.max(minStart, firstFinish.tick);
-    }
-    return { maxBefore: Math.max(1, m.firstTick - minStart), maxAfter: Math.max(1, maxEnd - m.lastTick) };
-  };
-
-  // Compute local density pace: shorten clocks when many moments arrive in a row.
-  const basePaces = moments.map((m, i) => {
-    if (m.kind === 'parry') return 1;
-    if (moments.length <= 3) return 1;
-    const gapPrev = i > 0 ? m.firstTick - moments[i - 1].lastTick : Infinity;
-    const gapNext = i + 1 < moments.length ? moments[i + 1].firstTick - m.lastTick : Infinity;
-    const crowded = Math.min(gapPrev, gapNext) < 3.0 * SIM_HZ;
-    const densityScale = moments.length >= 6 ? 0.72 : moments.length >= 4 ? 0.85 : 1;
-    return crowded ? densityScale * 0.88 : densityScale;
-  });
-
-  // First pass: assign clocks and resolve any adjacent overlaps cleanly.
-  const buildAll = (paces) => {
-    for (let i = 0; i < moments.length; i++) {
-      const { maxBefore, maxAfter } = boundsFor(moments[i]);
-      applyClock(moments[i], paces[i], maxBefore, maxAfter);
-    }
-    // Resolve any overlapping boundaries between consecutive moments.
-    for (let i = 0; i + 1 < moments.length; i++) {
-      const a = moments[i], b = moments[i + 1];
+    for (let i = 0; i + 1 < list.length; i++) {
+      const a = list[i], b = list[i + 1];
       if (a.end <= b.start) continue;
       const gap = b.firstTick - a.lastTick;
       if (gap < 2) {
-        // Extreme edge case: ensure strictly non-overlapping windows.
         const { maxBefore: ab } = boundsFor(a);
         const { maxAfter: ba } = boundsFor(b);
         applyClock(a, paces[i], ab, 1);
         applyClock(b, paces[i + 1], Math.max(1, b.firstTick - a.end), ba);
         continue;
       }
-      // Give parry its preferred room; otherwise split proportionally to desired tail/lead.
       let cut;
       if (a.kind === 'parry' && b.kind !== 'parry') cut = Math.min(a.end, b.firstTick - 12);
       else if (b.kind === 'parry' && a.kind !== 'parry') cut = Math.max(a.lastTick + 12, b.start);
@@ -624,17 +546,112 @@ export function planLastWords(result, mode, level, calls = level ? findCloseCall
     }
   };
 
-  buildAll(basePaces);
+  // Start with mandatory moments: Parries + Deaths (never dropped).
+  const core = [...parryMoments, ...deathMoments]
+    .sort((a, b) => a.firstTick - b.firstTick || a.lastTick - b.lastTick);
+  const nonParryCount = deathMoments.length;
+  const deathPace = nonParryCount >= 5 ? 0.52 : nonParryCount >= 4 ? 0.68 : 1;
+  buildList(core, core.map((m) => (m.kind === 'parry' ? 1 : deathPace)));
 
-  // Soft extra-time budget: scale down non-parry clocks smoothly if the race is packed.
-  const nonParryExtra = moments.reduce((s, m) => s + (m.kind === 'parry' ? 0 : momentExtra(m)), 0);
-  if (nonParryExtra > SOFT_BUDGET) {
-    const ratio = SOFT_BUDGET / nonParryExtra;
-    const scaled = basePaces.map((p, i) => (moments[i].kind === 'parry' ? 1 : Math.max(0.35, p * ratio)));
-    buildAll(scaled);
+  // If mandatory deaths alone exceed SOFT_BUDGET, tighten death pace (still preserving full readTime!).
+  const sumNonParryExtra = (list) => list.reduce((s, m) => s + (m.kind === 'parry' ? 0 : momentExtra(m)), 0);
+  if (sumNonParryExtra(core) > SOFT_BUDGET) {
+    buildList(core, core.map((m) => (m.kind === 'parry' ? 1 : 0.42)));
   }
 
-  return moments;
+  // 3. Priority 2 — Close calls: ranked by rarity then closest gap; dropped first when over budget.
+  // Never clutter a death or parry shot with escaper bubbles.
+  const validCalls = (calls || []).filter((c) => {
+    if (c.tick < 1 || c.tick >= cutoff) return false;
+    if (firstFinish && Math.abs(c.tick - firstFinish.tick) < FINISH_GUARD) return false;
+    if (result.log.some((f) => f.type === 'finish' && f.actor === c.id && f.tick <= c.tick + 30)) return false;
+    if (parryMoments.some((p) => Math.abs(p.tick - c.tick) <= ATTACH_GAP)) return false;
+    if (deathMoments.some((dm) => c.tick >= dm.firstTick - ATTACH_GAP && c.tick <= dm.lastTick + ATTACH_GAP)) return false;
+    return true;
+  }).sort((a, b) => a.tick - b.tick || b.rank - a.rank || a.gap - b.gap);
+
+  // Merge simultaneous close calls into one candidate represented by the primary escaper
+  // (so stamp and bubble ALWAYS name the same racer).
+  const nearClusters = [];
+  for (const c of validCalls) {
+    const prev = nearClusters.at(-1);
+    const sameSideOfFinish = !firstFinish || !prev ||
+      (prev[0].tick < firstFinish.tick) === (c.tick < firstFinish.tick);
+    if (prev && sameSideOfFinish &&
+        c.tick - prev.at(-1).tick <= NEAR_CLUSTER_GAP &&
+        c.tick - prev[0].tick <= MAX_CLUSTER_SPAN) {
+      prev.push(c);
+    } else {
+      nearClusters.push([c]);
+    }
+  }
+
+  const nearCandidates = nearClusters.map((group) => {
+    const primary = [...group].sort((a, b) => b.rank - a.rank || a.gap - b.gap || a.tick - b.tick)[0];
+    const text = choosePhew(result.seed, primary, used);
+    return {
+      kind: 'near',
+      id: primary.id,
+      attack: primary.attack,
+      tier: primary.tier,
+      rank: primary.rank,
+      gap: primary.gap,
+      tick: primary.tick,
+      firstTick: primary.tick,
+      lastTick: primary.tick,
+      x: primary.x,
+      y: primary.y,
+      by: primary.by ?? null,
+      text,
+      escapers: [{ ...primary, text }],
+      zoom: NEAR_ZOOM,
+    };
+  }).sort((a, b) => b.rank - a.rank || a.gap - b.gap || a.tick - b.tick);
+
+  // Greedily admit close calls in priority order while within SOFT_BUDGET and clear of other moments.
+  const accepted = [...core];
+  const minClearTicks = Math.round(MIN_TEXT_GAP * SIM_HZ);
+  for (const cand of nearCandidates) {
+    const { maxBefore, maxAfter } = boundsFor(cand);
+    const nearPace = accepted.length >= 4 ? 0.65 : 1;
+    applyClock(cand, nearPace, maxBefore, maxAfter);
+    // Reject if trimmed too short to read its line cleanly.
+    if (cand.clock.close - cand.clock.open < readTime(cand.text)) continue;
+    // Reject if it overlaps (or crowds within MIN_TEXT_GAP) any already-accepted moment.
+    const crowded = accepted.some((m) => cand.start < m.end + minClearTicks && m.start < cand.end + minClearTicks);
+    if (crowded) continue;
+    if (sumNonParryExtra(accepted) + momentExtra(cand) > SOFT_BUDGET) continue;
+    accepted.push(cand);
+    accepted.sort((a, b) => a.firstTick - b.firstTick || a.lastTick - b.lastTick);
+  }
+
+  // 4. Priority 1 — Chatter / replies on solo death moments: added only if budget and spacing allow.
+  for (let i = 0; i < accepted.length; i++) {
+    const m = accepted[i];
+    if (m.kind !== 'death' || !m._candidateReply) continue;
+    const prev = accepted[i - 1];
+    const next = accepted[i + 1];
+    if (next && next.start - m.tick < 2.0 * SIM_HZ) continue;
+    const oldClock = m.clock, oldStart = m.start, oldEnd = m.end, oldPace = m.pace;
+    const oldExtra = momentExtra(m);
+    m.reply = m._candidateReply;
+    const { maxBefore, maxAfter } = boundsFor(m);
+    const maxB = prev ? Math.min(maxBefore, Math.max(1, m.firstTick - prev.end - minClearTicks)) : maxBefore;
+    const maxA = next ? Math.min(maxAfter, Math.max(1, next.start - m.lastTick - minClearTicks)) : maxAfter;
+    const duetPace = accepted.length >= 4 ? 0.72 : 1;
+    applyClock(m, duetPace, maxB, maxA);
+    const newExtra = momentExtra(m);
+    const validDur = (m.clock.close - m.clock.open >= readTime(m.text)) && (m.clock.replyDur >= readTime(m.reply.text));
+    const fitsOverlap = (!prev || m.start >= prev.end + minClearTicks) && (!next || m.end + minClearTicks <= next.start);
+    const fitsBudget = sumNonParryExtra(accepted) <= SOFT_BUDGET + 0.05 || (accepted.length <= 3 && newExtra - oldExtra <= 0.45);
+    if (!validDur || !fitsOverlap || !fitsBudget) {
+      m.reply = null;
+      m.clock = oldClock; m.start = oldStart; m.end = oldEnd; m.pace = oldPace;
+    }
+  }
+
+  for (const m of accepted) delete m._candidateReply;
+  return accepted;
 }
 
 // Compute active bubbles and camera/stamp state at screen time (tick, acc).
@@ -647,7 +664,7 @@ export function shotAt(moment, tick, acc) {
   if (moment.kind === 'parry') {
     const hitT = C.elapsed[C.before];
     const hit = t - hitT;
-    const stampDur = C.duration - hitT - C.elapsed[C.ramp] * 0.45;
+    const stampDur = Math.max(MIN_READ_S, C.close - hitT);
     const bubbles = [];
     if (moment.text) {
       const age = t - C.open;
@@ -668,25 +685,16 @@ export function shotAt(moment, tick, acc) {
     const b0 = bubbles.find((b) => b.kind === 'parry' && b.age >= 0 && b.age < b.dur) ||
       bubbles.find((b) => b.age >= 0 && b.age < b.dur) ||
       bubbles[0] || { kind: 'parry', id: moment.id, text: '', age: -1, dur: 0, shown: 0 };
-    return { focus, pan: 0, ...b0, bubbles, hit, stampDur };
+    const lastClose = Math.max(C.close, ...(moment.victims || []).map((v) => v.close || 0));
+    return { t, lastClose, focus, pan: 0, ...b0, bubbles, hit, stampDur };
   }
 
   if (moment.kind === 'near') {
     const missT = C.elapsed[C.before];
-    const stampDur = C.duration - missT - C.elapsed[C.ramp] * 0.5;
+    const stampDur = Math.max(MIN_READ_S, C.close - missT);
     const miss = t - missT;
     const bubbles = [];
-    const list = moment.escapers?.length > 1 ? moment.escapers : null;
-    if (list) {
-      for (let i = 0; i < list.length; i++) {
-        const e = list[i];
-        if (!e.text) continue;
-        const age = t - e.open;
-        const dur = e.close - e.open;
-        const shown = Math.ceil(e.text.length * Math.min(1, Math.max(0, age / e.type)));
-        bubbles.push({ key: `near:${e.id}:${i}`, kind: 'near', id: e.id, text: e.text, age, dur, shown, type: e.type });
-      }
-    } else if (moment.text) {
+    if (moment.text) {
       const age = t - C.open;
       const dur = C.close - C.open;
       const shown = Math.ceil(moment.text.length * Math.min(1, Math.max(0, age / C.type)));
@@ -694,7 +702,7 @@ export function shotAt(moment, tick, acc) {
     }
     const active = bubbles.find((b) => b.age >= 0 && b.age < b.dur) || bubbles[0] ||
       { kind: 'near', id: moment.id, text: '', age: -1, dur: 0, shown: 0 };
-    return { focus, pan: 0, ...active, bubbles, miss, stampDur };
+    return { t, lastClose: C.close, focus, pan: 0, ...active, bubbles, miss, stampDur };
   }
 
   if (moment.kind === 'group') {
@@ -707,55 +715,26 @@ export function shotAt(moment, tick, acc) {
       const shown = Math.ceil(v.text.length * Math.min(1, Math.max(0, age / v.type)));
       bubbles.push({ key: `v:${v.id}:${i}`, kind: 'last', id: v.id, text: v.text, age, dur, shown, type: v.type });
     }
-    if (moment.escapers?.length) {
-      for (let i = 0; i < moment.escapers.length; i++) {
-        const e = moment.escapers[i];
-        if (!e.text) continue;
-        const age = t - e.open;
-        const dur = e.close - e.open;
-        const shown = Math.ceil(e.text.length * Math.min(1, Math.max(0, age / e.type)));
-        bubbles.push({ key: `e:${e.id}:${i}`, kind: 'near', id: e.id, text: e.text, age, dur, shown, type: e.type });
-      }
-    }
     const active = bubbles.find((b) => b.age >= 0 && b.age < b.dur) || bubbles[0] ||
       { kind: 'last', id: moment.id, text: '', age: -1, dur: 0, shown: 0 };
-    const esc0 = moment.escapers?.[0];
-    const extra = esc0 ? {
-      miss: t - C.elapsed[Math.max(0, Math.min(C.costs.length, esc0.tick - moment.start))],
-      stampDur: C.duration - C.elapsed[Math.max(0, Math.min(C.costs.length, esc0.tick - moment.start))] - C.elapsed[C.ramp] * 0.45,
-    } : {};
-    return { focus, pan: 0, ...active, bubbles, ...extra };
+    const lastClose = Math.max(C.close, ...moment.victims.map((v) => v.close || 0));
+    return { t, lastClose, focus, pan: 0, ...active, bubbles };
   }
 
   // Single death ('death')
   let line = { key: 'last', kind: 'last', id: moment.id, text: moment.text, age: t - C.open, dur: C.close - C.open, type: C.type };
   let pan = 0;
+  let lastClose = C.close;
   if (moment.reply) {
     pan = smooth((t - C.close) / 0.3);
     const at = C.close + REPLY_GAP;
-    // The reply leaves before the camera is back at normal zoom.
-    const dur = Math.min(REPLY_DURATION, C.duration - C.elapsed[C.ramp] * 0.5 - at);
+    const dur = C.replyDur ?? Math.max(readTime(moment.reply.text), C.duration - 0.14 - at);
+    lastClose = at + dur;
     if (t >= C.close) line = { key: 'reply', kind: 'reply', id: moment.reply.id, text: moment.reply.text, age: t - at, dur, type: C.type };
   }
   const shown = Math.ceil(line.text.length * Math.min(1, Math.max(0, line.age / line.type)));
   const mainBubble = { ...line, shown };
-  const bubbles = [mainBubble];
-  if (moment.escapers?.length) {
-    for (let i = 0; i < moment.escapers.length; i++) {
-      const e = moment.escapers[i];
-      if (!e.text) continue;
-      const age = t - e.open;
-      const dur = e.close - e.open;
-      const eshown = Math.ceil(e.text.length * Math.min(1, Math.max(0, age / e.type)));
-      bubbles.push({ key: `e:${e.id}:${i}`, kind: 'near', id: e.id, text: e.text, age, dur, shown: eshown, type: e.type });
-    }
-  }
-  const esc0 = moment.escapers?.[0];
-  const extra = esc0 ? {
-    miss: t - C.elapsed[Math.max(0, Math.min(C.costs.length, esc0.tick - moment.start))],
-    stampDur: C.duration - C.elapsed[Math.max(0, Math.min(C.costs.length, esc0.tick - moment.start))] - C.elapsed[C.ramp] * 0.45,
-  } : {};
-  return { focus, pan, ...mainBubble, bubbles, ...extra };
+  return { t, lastClose, focus, pan, ...mainBubble, bubbles: [mainBubble] };
 }
 
 // Emit only syllables crossed by this update. Nothing queues past a pause.
