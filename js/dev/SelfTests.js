@@ -6,7 +6,8 @@ import { evaluateRace } from '../generation/EntertainmentEvaluator.js';
 import { buildCourseField } from '../generation/CourseField.js';
 import { Simulation } from '../core/Simulation.js';
 import { Game } from '../core/Game.js';
-import { formatLine, momentExtra, planLastWords, tickSeconds } from '../core/LastWords.js';
+import { formatLine, momentExtra, planLastWords, tickSeconds, readTime, MIN_TEXT_GAP } from '../core/LastWords.js';
+import { FRAME_CX, FRAME_CY } from '../rendering/Camera.js';
 import { BLADE_GAP, CLOSE_GAP, findCloseCalls } from '../core/CloseCalls.js';
 import { EventBus } from '../core/EventBus.js';
 import { bindSoundEvents } from '../audio/SoundMap.js';
@@ -332,7 +333,7 @@ export const TESTS = [
           const open = game.goT - lw.age;
           if (lw.kind === 'reply') {
             const last = seen.get(`${game.moment.tick}/last/${game.moment.id}`);
-            if (!last?.dead || Math.abs(open - last.close - 0.12) > 1e-6 || lw.dur > 1.2) return 'reply timing';
+            if (!last?.dead || Math.abs(open - last.close - 0.12) > 1e-6 || lw.dur < readTime(lw.text) || lw.dur > 1.8) return 'reply timing';
           }
           seen.set(key, { open, close: open + lw.dur, id: lw.id, kind: lw.kind });
         }
@@ -530,44 +531,174 @@ export const TESTS = [
     }
     return total > runs.length / 2 || `only ${total} close calls`;
   }],
-  ['Close calls: every real close call gets a shot, quip from the right pool, non-overlapping', () => {
+  ['Close calls: highest-priority close calls get readable shots, right pool, non-overlapping', () => {
     const phew = (id, pool, by) => PHEW[id][pool].map((s) => formatLine(PERSONAS[id], s, by));
     const plan = (seed, purple, raceMode = 'first') => {
       const { level, result } = generateLevel(seed, resolveRaceConfig('short', { purple, raceMode }));
       return { result, calls: findCloseCalls(result, level), moments: planLastWords(result, raceMode, level) };
     };
-    // CC78: all three real close calls (lunge, blade, jaws) get shots with lines from the right pools.
+    // CC78: rare jaws (blue) and blade dodge (green) keep readable shots; overlapping lower-priority lunge yields.
     const cc78 = plan('CC78', 'hunter').moments.filter((m) => m.kind === 'near');
     const jaws = cc78.find((m) => m.attack === 'jaws');
     const blade78 = cc78.find((m) => m.attack === 'blade');
-    const lunge78 = cc78.find((m) => m.attack === 'lunge');
-    if (cc78.length !== 3 || jaws?.id !== 'blue' || !phew('blue', 'big').includes(jaws.text)) return 'CC78 jaws shot';
+    if (jaws?.id !== 'blue' || !phew('blue', 'big').includes(jaws.text)) return 'CC78 jaws shot';
     if (blade78?.id !== 'green' || !phew('green', 'dodge', 'red').includes(blade78.text)) return 'CC78 blade shot';
-    if (lunge78?.id !== 'yellow' || !phew('yellow', 'phew').includes(lunge78.text)) return 'CC78 lunge shot';
-    // CC26: two simultaneous blade dodges merge into one near shot, lunge attaches to the simultaneous death.
+    // CC26: simultaneous blade dodges pick the primary escaper (green) so stamp and bubble name the same racer.
     const cc26 = plan('CC26', 'hunter').moments;
     const blade26 = cc26.find((m) => m.kind === 'near');
     if (blade26?.id !== 'green' || blade26.by !== 'red' || !phew('green', 'dodge', 'red').includes(blade26.text) ||
-        blade26.escapers.length !== 2) return 'CC26 blade shot';
+        blade26.escapers.length !== 1 || blade26.escapers[0].id !== blade26.id) return 'CC26 blade shot';
     let shots = 0;
     for (let i = 0; i < 30; i++) {
       for (const [purple, mode] of [['hunter', 'first'], ['alive', 'survivors']]) {
-        const { result, calls, moments } = plan(`NEAR${i}`, purple, mode);
+        const { result, moments } = plan(`NEAR${i}`, purple, mode);
         const win = result.log.find((e) => e.type === 'finish');
         if (moments.some((m, j) => j && moments[j - 1].end > m.start)) return `NEAR${i}: overlapping moments`;
         const near = moments.filter((m) => m.kind === 'near');
         shots += near.length;
         for (const n of near) {
           if (mode === 'first' && win && n.end > win.tick) return `NEAR${i}: after the win`;
+          if (n.clock.close - n.clock.open < readTime(n.text)) return `NEAR${i}: close call bubble too brief`;
         }
-        // Every eligible close call (not near a finish) must be covered by a near shot or attached escaper.
-        const eligible = calls.filter((c) => (!win || mode !== 'first' ? (!win || Math.abs(c.tick - win.tick) >= 18) : c.tick < win.tick - 18) &&
-          !result.log.some((f) => f.type === 'finish' && f.actor === c.id && f.tick <= c.tick + 30));
-        const covered = moments.reduce((n, m) => n + (m.escapers?.length || 0), 0);
-        if (covered !== eligible.length) return `NEAR${i}: ${covered}/${eligible.length} close calls covered`;
       }
     }
-    return shots >= 20 || `only ${shots} close-call shots`;
+    return shots >= 15 || `only ${shots} close-call shots`;
+  }],
+  ['Speaker camera: centres on active speaker and multi-speaker centroid without jumps', () => {
+    for (const [seed, preset, racers] of [['S1D2-14', 'medium', 8], ['WZ6YB5', 'medium', 8], ['ZUXM1Z', 'medium', 8]]) {
+      const game = new Game({ getContext: () => null }, new EventBus());
+      const cfg = resolveRaceConfig(preset, { purple: 'hunter', racers });
+      const gen = game.generate(seed, cfg, preset);
+      game.restart();
+      let prevCx = null, prevCy = null, prevZ = null;
+      let prevKey = null, sinceChange = 99;
+      let checkedSolo = 0, checkedMulti = 0, checkedChanges = 0;
+      for (let f = 0; !game.sim.ended && f < 60 * 120; f++) {
+        game.update(1 / 60);
+        const { pres, camera } = game.frameArgs();
+        const cx = camera.x + FRAME_CX / camera.zoom;
+        const cy = camera.y + FRAME_CY / camera.zoom;
+        const list = pres.lastWordsList || (pres.lastWords ? [pres.lastWords] : []);
+        const seen = new Set();
+        const all = [];
+        for (const b of list) {
+          if (!seen.has(b.id)) { seen.add(b.id); all.push({ id: b.id, ...game.subject(b.id) }); }
+        }
+        const living = all.filter((r) => r.alive);
+        const spks = living.length ? living : all;
+        const key = spks.map((r) => r.id).sort().join(',');
+        if (key !== prevKey) {
+          if (prevKey !== null && (key || prevKey)) checkedChanges++;
+          sinceChange = 0;
+          prevKey = key;
+        } else {
+          sinceChange += 1 / 60;
+        }
+        if (prevCx !== null) {
+          const stepPx = Math.hypot(cx - prevCx, cy - prevCy) * Math.min(camera.zoom, prevZ);
+          if (stepPx > 42) return `${seed}: camera jumped ${stepPx.toFixed(1)} screen px at t=${game.goT.toFixed(2)}`;
+        }
+        prevCx = cx; prevCy = cy; prevZ = camera.zoom;
+        if (spks.length && sinceChange >= 0.45) {
+          const tx = spks.reduce((s, r) => s + r.x, 0) / spks.length;
+          const ty = spks.reduce((s, r) => s + r.y, 0) / spks.length;
+          const err = Math.hypot(cx - tx, cy - ty);
+          if (err > 3.0) return `${seed}: centre off by ${err.toFixed(2)} world px for [${key}]`;
+          if (spks.length === 1) checkedSolo++; else checkedMulti++;
+        }
+      }
+      if (JSON.stringify(game.sim.result()) !== JSON.stringify(gen.result)) return `${seed}: race changed`;
+      if (!checkedSolo || !checkedChanges) return `${seed}: insufficient speaker frames (${checkedSolo}/${checkedChanges})`;
+      if (seed === 'ZUXM1Z' && !checkedMulti) return 'ZUXM1Z: never checked multi-speaker centroid';
+    }
+    return true;
+  }],
+  ['Text pacing: Hakan expedition seed keeps read time and spacing with no stacked texts', () => {
+    const q = parseQuery('?seed=07332751835493337330&preset=expedition&n=8&p=2&ml=long&s2=1&ip=1&dmin=30&dmax=72');
+    const cfg = resolveRaceConfig(q.preset, q.overrides);
+    const game = new Game({ getContext: () => null }, new EventBus());
+    const gen = game.generate(q.seed, cfg, q.preset);
+    const win = gen.result.log.find((e) => e.type === 'finish');
+    const deaths = gen.result.log.filter((e) => (e.type === 'kill' || e.type === 'dangerDeath') && (!win || e.tick < win.tick - 18));
+    const covered = game.moments.filter((m) => m.kind === 'death' || m.kind === 'group').reduce((n, m) => n + m.victims.length, 0);
+    if (covered !== deaths.length) return `only ${covered}/${deaths.length} deaths covered`;
+    game.restart();
+    const active = new Map();
+    const finished = [];
+    const touch = (k, kind, text, t) => {
+      if (!active.has(k)) active.set(k, { k, kind, text, start: t, end: t });
+      else active.get(k).end = t;
+    };
+    for (let f = 0; !game.sim.ended && f < 60 * 180; f++) {
+      game.update(1 / 60);
+      const t = game.goT;
+      const { pres } = game.frameArgs();
+      const now = new Set();
+      if (pres.hook && pres.hook.alpha > 0.05) { now.add('hook'); touch('hook', 'hook', pres.hook.title || 'WHO ESCAPES THE FLOOD?', t); }
+      if (pres.attackBanner) {
+        const k = `atk:${game.attackBanner?.start}`;
+        now.add(k); touch(k, 'attack', `PURPLE: ${pres.attackBanner.name} ${pres.attackBanner.tier}`, t);
+      }
+      for (const c of pres.callouts || []) {
+        const txt = c.parts.map((p) => p[0]).join('');
+        const k = `co:${txt}:${Math.round((t - c.age) * 10)}`;
+        now.add(k); touch(k, 'callout', txt, t);
+      }
+      if (pres.closeCall && !pres.closeCall.bracketsOnly) {
+        const k = `cc:${game.moment.tick}`;
+        now.add(k); touch(k, 'stamp', `${pres.closeCall.name} ${pres.closeCall.label}`, t);
+      }
+      const list = pres.lastWordsList || (pres.lastWords ? [pres.lastWords] : []);
+      for (const b of list) {
+        const k = `b:${game.moment.tick}:${b.kind}:${b.id}`;
+        now.add(k); touch(k, `bubble-${b.kind}`, b.text, t);
+      }
+      if (now.size > 1) return `stacked texts at t=${t.toFixed(2)}: ${[...now].join(', ')}`;
+      for (const [k, rec] of [...active.entries()]) {
+        if (!now.has(k)) { finished.push(rec); active.delete(k); }
+      }
+    }
+    for (const rec of active.values()) finished.push(rec);
+    finished.sort((a, b) => a.start - b.start);
+    for (let i = 0; i < finished.length; i++) {
+      const tx = finished[i];
+      const dur = tx.end - tx.start;
+      const need = readTime(tx.text);
+      if (dur < need - 0.04) return `too brief [${tx.kind}] "${tx.text}": ${dur.toFixed(2)}s < ${need.toFixed(2)}s`;
+      if (i > 0 && tx.start - finished[i - 1].start < MIN_TEXT_GAP - 0.02) {
+        return `tight start ${(tx.start - finished[i - 1].start).toFixed(2)}s between "${finished[i - 1].text}" and "${tx.text}"`;
+      }
+    }
+    if (JSON.stringify(game.sim.result()) !== JSON.stringify(gen.result)) return 'race changed';
+    return finished.length >= 6 || `too few texts: ${finished.length}`;
+  }],
+  ['Close calls: stamp and bubble always name the same racer', () => {
+    let checked = 0;
+    for (const [seed, preset] of [['RE508M', 'medium'], ['CC78', 'short'], ['CC26', 'short']]) {
+      const game = new Game({ getContext: () => null }, new EventBus());
+      game.generate(seed, resolveRaceConfig(preset, { purple: 'hunter' }), preset);
+      game.restart();
+      let stampT = null, bubbleT = null;
+      for (let f = 0; !game.sim.ended && f < 60 * 90; f++) {
+        game.update(1 / 60);
+        const { pres } = game.frameArgs();
+        if (game.moment?.kind !== 'near') { stampT = bubbleT = null; continue; }
+        if (pres.closeCall && !pres.closeCall.bracketsOnly && stampT === null) stampT = game.goT;
+        const list = pres.lastWordsList || (pres.lastWords ? [pres.lastWords] : []);
+        for (const b of list) {
+          if (b.kind !== 'near') continue;
+          if (bubbleT === null) bubbleT = game.goT;
+          if (!pres.closeCall || pres.closeCall.name !== b.name) {
+            return `${seed}: stamp "${pres.closeCall?.name}" != bubble "${b.name}"`;
+          }
+          if (stampT !== null && bubbleT - stampT < MIN_TEXT_GAP - 0.02) {
+            return `${seed}: close-call bubble opened ${(bubbleT - stampT).toFixed(2)}s after stamp`;
+          }
+          checked++;
+        }
+      }
+    }
+    return checked >= 30 || `only ${checked} close-call bubble frames checked`;
   }],
   ['Follow camera: steady pans, no snaps, the pack stays in view, the race untouched', () => {
     // Screen-space motion of the frame centre while racing (shots excluded).

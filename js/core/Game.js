@@ -4,11 +4,11 @@
 import { DT, VIEW_DEFAULTS, contestantById, resolveRaceConfig } from '../config/presets.js';
 import { Simulation } from './Simulation.js';
 import { personaById } from '../config/personas.js';
-import { planLastWords, lastOnly, tickSeconds, shotAt, babble } from './LastWords.js';
+import { planLastWords, lastOnly, tickSeconds, shotAt, babble, readTime, MIN_TEXT_GAP } from './LastWords.js';
 import { findCloseCalls } from './CloseCalls.js';
 import { generateLevel } from '../generation/LevelGenerator.js';
 import { Renderer } from '../rendering/Renderer.js';
-import { Camera } from '../rendering/Camera.js';
+import { Camera, FRAME } from '../rendering/Camera.js';
 import { Particles } from '../rendering/Particles.js';
 import { smoothIntensity } from './Intensity.js';
 
@@ -168,6 +168,10 @@ export class Game {
     this.acc = 0; this.presT = 0; this.goT = 0; this.cardT = 0; this.slowmoLeft = 0;
     this.intensity = 0.12;
     this.callouts = [];
+    this.calloutQueue = [];
+    this.attackBanner = null;
+    this.seenAttackStart = -1;
+    this.lastTextStartT = -99;
     this.completeSent = false;
     this.paused = false;
     this.moment = this.shot = null;
@@ -179,6 +183,7 @@ export class Game {
     this.camera.shakeAmp = 0;
     this.camera.shakePhase = 0;
     this.camera.pip = null;
+    this.camera.resetShot();
     this.camera.closeCam = this.view.closeCam;
     this.camera.update(this.sim, this.view.camera, 0, true);
     this.setState(GameState.GENERATED);
@@ -255,7 +260,12 @@ export class Game {
         if (this.moment && tick === this.moment.end) { this.moment = this.shot = null; this.parryDir = null; }
         if (!this.moment) {
           this.moment = this.moments.find((m) => m.start === tick);
-          if (this.moment?.kind === 'parry') this.parryDir = this.resolveParryDir(this.moment);
+          if (this.moment) {
+            this.callouts = [];
+            this.calloutQueue = [];
+            this.attackBanner = null;
+            if (this.moment.kind === 'parry') this.parryDir = this.resolveParryDir(this.moment);
+          }
         }
         if (this.sim.events.length) this.dispatch(this.sim.events);
         if (this.moment && this.moment.kind === 'parry' && tick === this.moment.tick) {
@@ -271,6 +281,10 @@ export class Game {
         const previous = this.shot;
         this.shot = shotAt(this.moment, this.sim.tick, this.acc);
         babble(this.bus, this.moment, previous, this.shot);
+        // Track text start times inside moments so post-moment HUD texts never stack.
+        const nowActive = (this.shot.bubbles || []).some((b) => b && b.text && b.age >= 0 && b.age < b.dur);
+        const prevActive = (previous?.bubbles || []).some((b) => b && b.text && b.age >= 0 && b.age < b.dur);
+        if (nowActive && !prevActive) this.lastTextStartT = this.goT;
       }
       this.updateIntensity(dt);
       if (this.sim.ended) { this.cardT = 0; this.setState(GameState.FINISHED); }
@@ -284,11 +298,79 @@ export class Game {
 
     const pdt = this.state === GameState.RUNNING && this.slowmoLeft > 0 ? dt * SLOWMO.factor : dt;
     this.particles.update(this.moment ? pdt * DT / this.tickDt : pdt);
+    this.updateTexts(dt);
+    this.camera.closeCam = this.view.closeCam;
+    const target = this.shotTarget();
+    this.camera.shotSpot = target ? { x: target.cx, y: target.cy } : this.moment;
+    if (this.sim) {
+      this.camera.update(this.sim, this.view.camera, dt);
+      this.camera.updateShot(target, dt);
+    }
+  }
+
+  // True if a planned moment starts within `seconds` of simulation time.
+  momentSoon(seconds) {
+    if (!this.sim || !this.moments.length) return false;
+    const lim = this.sim.tick + Math.round(seconds / DT);
+    return this.moments.some((m) => m.start >= this.sim.tick && m.start <= lim);
+  }
+
+  // Coordinate non-moment HUD texts (attack subtitle + one-line callouts) so at
+  // most one starts at a time, none overlap, and every shown text lasts >= readTime.
+  updateTexts(dt) {
+    if (dt <= 0) return;
+    if (this.state === GameState.RUNNING && this.view.hook && this.goT <= dt * 1.5 && this.lastTextStartT < 0) {
+      this.lastTextStartT = 0;
+    }
     for (const c of this.callouts) c.age += dt;
     this.callouts = this.callouts.filter((c) => c.age < c.dur);
-    this.camera.closeCam = this.view.closeCam;
-    this.camera.shotSpot = this.moment;
-    if (this.sim) this.camera.update(this.sim, this.view.camera, dt);
+    for (const q of this.calloutQueue) q.wait += dt;
+    this.calloutQueue = this.calloutQueue.filter((q) => q.wait < 2.2);
+
+    const dz = this.sim?.danger;
+    const atkActive = !!(dz && !this.sim.ended && dz.spec && (dz.phase === 'tell' || dz.phase === 'surge' || dz.phase === 'strike'));
+    if (this.attackBanner) {
+      this.attackBanner.age += dt;
+      const sameAttack = atkActive && dz.start === this.attackBanner.start;
+      if (this.moment || this.sim?.ended || (this.attackBanner.age >= this.attackBanner.dur && !sameAttack)) {
+        this.attackBanner = null;
+      }
+    }
+
+    if (this.state !== GameState.RUNNING || this.moment || this.sim?.ended || !this.view.textOverlays) {
+      return;
+    }
+
+    const hookUp = !!(this.view.hook && this.goT < HOOK.total);
+    const screenFree = !hookUp && !this.callouts.length && !this.attackBanner;
+    const gapOk = this.goT - this.lastTextStartT >= MIN_TEXT_GAP;
+
+    // 1. Callouts (queued blade/kill/close-call lines when clear of moments and hook).
+    if (screenFree && gapOk && this.calloutQueue.length) {
+      if (!this.momentSoon(1.35)) {
+        this.calloutQueue.sort((a, b) => b.priority - a.priority || a.wait - b.wait);
+        const next = this.calloutQueue.shift();
+        this.callouts = [{ parts: next.parts, age: 0, dur: next.dur }];
+        this.lastTextStartT = this.goT;
+        return;
+      }
+      this.calloutQueue = [];
+    }
+
+    // 2. HUD attack subtitle (only when screen is completely free and no moment is imminent).
+    if (atkActive && dz.start !== this.seenAttackStart) {
+      if (this.momentSoon(1.5)) {
+        this.seenAttackStart = dz.start;
+      } else if (screenFree && gapOk) {
+        const text = `PURPLE: ${dz.spec.name} ${dz.spec.tier}`;
+        this.attackBanner = {
+          start: dz.start, name: dz.spec.name, tier: dz.spec.tier,
+          age: 0, dur: Math.max(1.25, readTime(text)),
+        };
+        this.seenAttackStart = dz.start;
+        this.lastTextStartT = this.goT;
+      }
+    }
   }
 
   updateIntensity(dt) {
@@ -340,7 +422,8 @@ export class Game {
   }
 
   // A racer's closest brush with a strike, surge or blade it escaped (planned
-  // from the result). The best one also gets its own slow-motion shot.
+  // from the result). In Talk off, show one-line callouts; in Talk on, kept
+  // close calls get their own zoom-in shot and stamp.
   closeCallsAt(tick) {
     const calls = this.closeCalls || [];
     while (this.nextClose < calls.length && calls[this.nextClose].tick <= tick) {
@@ -349,15 +432,30 @@ export class Game {
       const def = contestantById(c.id);
       this.particles.burst(c.x, c.y, '#ece8df', 5, 60, 0.35, 2);
       this.bus.emit('danger:closeCall', c);
-      this.callout([[def.name, def.color], [' ' + DODGED[c.attack], '#ece8df']], 1.1);
+      if (this.view.talk === 'off') {
+        this.callout([[def.name, def.color], [' ' + DODGED[c.attack], '#ece8df']], 1.25, 2);
+      }
     }
   }
 
   // parts: [[text, colour], ...] rendered on one line, name in its colour.
-  callout(parts, dur = 1.0) {
+  // Queued so at most one non-moment text appears at a time and lasts >= readTime.
+  callout(parts, dur = 1.25, priority = 1) {
     if (!this.view.textOverlays || this.moment) return;
-    this.callouts.push({ parts, age: 0, dur });
-    if (this.callouts.length > 2) this.callouts.shift();
+    if (this.momentSoon(1.35)) return;
+    const text = parts.map((p) => p[0]).join('');
+    const fullDur = Math.max(dur, readTime(text) + 0.05);
+    const hookUp = !!(this.view.hook && this.goT < HOOK.total);
+    if (!hookUp && !this.callouts.length && !this.attackBanner && this.goT - this.lastTextStartT >= MIN_TEXT_GAP) {
+      this.callouts = [{ parts, age: 0, dur: fullDur }];
+      this.lastTextStartT = this.goT;
+    } else {
+      this.calloutQueue.push({ parts, dur: fullDur, priority, wait: 0 });
+      if (this.calloutQueue.length > 2) {
+        this.calloutQueue.sort((a, b) => b.priority - a.priority || a.wait - b.wait);
+        this.calloutQueue.length = 2;
+      }
+    }
   }
 
   // Visual reactions to gameplay events (never feed back into the simulation).
@@ -382,11 +480,11 @@ export class Game {
         break;
       case 'weaponPickup':
         P.burst(e.x, e.y, '#e7eaee', 4, 50, 0.3, 2);
-        this.callout([[def.name, def.color], [' GOT THE BLADE', WHITE]], 1.0);
+        this.callout([[def.name, def.color], [' GOT THE BLADE', WHITE]], 1.25, 2);
         break;
       case 'kill': {
         const victim = contestantById(e.target);
-        this.callout([[def.name, def.color], [' TOOK OUT ', WHITE], [victim.name, victim.color]], 1.0);
+        this.callout([[def.name, def.color], [' TOOK OUT ', WHITE], [victim.name, victim.color]], 1.25, 3);
         break;
       }
       case 'eliminated':
@@ -400,7 +498,7 @@ export class Game {
         break;
       case 'weaponBreak':
         P.burst(e.x, e.y, '#e7eaee', 5, 60, 0.35, 2);
-        this.callout([['THE BLADE BROKE', WHITE]], 0.9);
+        this.callout([['THE BLADE BROKE', WHITE]], 1.25, 1);
         break;
       case 'finish':
         if (e.place === 1) {
@@ -432,29 +530,87 @@ export class Game {
     return { x: c.px + (c.x - c.px) * a, y: c.py + (c.y - c.py) * a, alive: c.alive, size: c.size };
   }
 
-  shotCamera() {
-    if (!this.shot) return this.camera;
+  // Speaker-centred target for the moment camera spring.
+  // While bubble(s) are up: exact centroid of living active speakers (or dead
+  // speakers if none are alive), zoomed out only as far as needed to fit them
+  // and their bubbles. Before the first line: frames the action/first speaker.
+  // After the last bubble closes: returns null so the spring glides back.
+  shotTarget() {
+    if (!this.moment || !this.shot) return null;
     const m = this.moment;
-    const { id, killer, reply } = m;
-    const speaker = reply && this.shot.pan > 0 ? this.subject(reply.id) : null;
-    let extras = null;
-    if (m.kind === 'group' || (m.kind === 'near' && m.escapers?.length > 1) || m.escapers?.length) {
+    const s = this.shot;
+    const active = (s.bubbles || []).filter((b) => b && b.text && b.age >= 0 && b.age < b.dur);
+    if (active.length) {
       const seen = new Set();
-      extras = [];
-      const add = (rid) => { if (rid && !seen.has(rid)) { seen.add(rid); extras.push(this.subject(rid)); } };
-      if (m.victims) for (const v of m.victims) { add(v.id); if (v.killer) add(v.killer); }
-      if (m.escapers) for (const e of m.escapers) add(e.id);
-      if (!extras.length) add(id);
+      const all = [];
+      for (const b of active) {
+        if (seen.has(b.id)) continue;
+        seen.add(b.id);
+        all.push({ id: b.id, ...this.subject(b.id) });
+      }
+      const living = all.filter((r) => r.alive);
+      const speakers = living.length ? living : all;
+      let cx = 0, cy = 0;
+      for (const r of speakers) { cx += r.x; cy += r.y; }
+      cx /= speakers.length; cy /= speakers.length;
+      let zoom;
+      if (speakers.length === 1) {
+        zoom = m.kind === 'parry' ? 4.6 : m.kind === 'near' ? 2.6 : m.kind === 'group' ? Math.min(3.4, m.zoom || 3.35) : 3.8;
+      } else {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const r of speakers) {
+          x0 = Math.min(x0, r.x); x1 = Math.max(x1, r.x);
+          y0 = Math.min(y0, r.y); y1 = Math.max(y1, r.y);
+        }
+        const spanX = (x1 - x0) + 12;
+        const spanY = (y1 - y0) + 12;
+        const zx = (FRAME.w - 140) / Math.max(24, spanX);
+        const zy = (FRAME.h - (speakers.length >= 3 ? 280 : 220)) / Math.max(24, spanY);
+        const maxZ = m.kind === 'near' ? 2.6 : Math.min(3.35, m.zoom || 3.35);
+        zoom = Math.max(1.35, Math.min(maxZ, zx, zy));
+      }
+      const key = 'spk:' + speakers.map((r) => r.id).sort().join(',');
+      return { cx, cy, zoom, key };
     }
-    return this.camera.closeUp(this.subject(id), killer && this.subject(killer), m, this.shot.focus,
-      speaker, this.shot.pan, extras);
+    // Exit ramp: after the last bubble closes, return null to glide back smoothly.
+    const lastClose = s.lastClose ?? (m.clock ? m.clock.duration - m.clock.elapsed[m.clock.ramp] : 0);
+    if (s.t >= lastClose) return null;
+    // Brief gap between victim's last words closing and reply opening: start gliding to replier.
+    if (m.kind === 'death' && m.reply && s.t >= (m.clock?.close ?? 0)) {
+      const r = this.subject(m.reply.id);
+      return { cx: r.x, cy: r.y, zoom: 3.8, key: 'spk:' + m.reply.id };
+    }
+    // Pre-speech action framing (smooth hand-over to the first speaker).
+    if (m.kind === 'parry') {
+      const c = this.subject(m.id);
+      const dir = this.parryDir || m;
+      return { cx: c.x + (dir.dirX || 0) * 6, cy: c.y + (dir.dirY || 0) * 6, zoom: 4.6, key: 'pre:parry' };
+    }
+    if (m.kind === 'near') {
+      const c = this.subject(m.id);
+      return { cx: c.x, cy: c.y, zoom: 2.6, key: 'spk:' + m.id };
+    }
+    if (m.kind === 'group') {
+      const v0 = this.subject(m.victims[0].id);
+      return { cx: v0.x, cy: v0.y, zoom: Math.min(3.5, m.zoom || 3.35), key: 'spk:' + m.victims[0].id };
+    }
+    const c = this.subject(m.id);
+    return { cx: c.x, cy: c.y, zoom: 3.8, key: 'spk:' + m.id };
+  }
+
+  shotCamera() {
+    return this.camera.shotView();
   }
 
   presentation(camera = this.shotCamera()) {
-    const pres = { intro: null, countdown: null, callouts: this.callouts, card: null };
+    const pres = {
+      intro: null, countdown: null, callouts: this.callouts, card: null,
+      attackBanner: this.attackBanner ? { name: this.attackBanner.name, tier: this.attackBanner.tier } : null,
+    };
     if (this.shot) {
       const m = this.moment;
       pres.callouts = [];
+      pres.attackBanner = null;
       if (m.kind === 'parry') {
         const c = this.subject(m.id), def = contestantById(m.id);
         const sc = camera.worldToScreen(c.x, c.y);
@@ -468,19 +624,16 @@ export class Game {
           x: sc.x, y: sc.y, size: c.size * camera.zoom, worldSize: c.size,
         };
       }
-      if ((m.kind === 'near' || m.escapers?.length) && this.shot.miss > -0.05 && this.shot.miss < this.shot.stampDur) {
-        const list = m.escapers?.length ? m.escapers : [{ id: m.id, attack: m.attack, tier: m.tier }];
-        const lead = m.kind === 'near' ? { id: m.id, attack: m.attack, tier: m.tier } : list[0];
-        const c = this.subject(lead.id), def = contestantById(lead.id);
-        const targets = list.map((e) => {
-          const ec = this.subject(e.id);
-          return { id: e.id, tier: e.tier, ...camera.worldToScreen(ec.x, ec.y), size: ec.size * camera.zoom };
-        });
+      if (m.kind === 'near' && this.shot.miss >= 0 && this.shot.miss < this.shot.stampDur) {
+        const c = this.subject(m.id), def = contestantById(m.id);
+        const sc = camera.worldToScreen(c.x, c.y);
+        const sz = c.size * camera.zoom;
         pres.closeCall = {
-          name: def.name, color: def.color, label: DODGED[lead.attack] || 'ESCAPED', tier: lead.tier,
-          age: this.shot.miss + 0.05, dur: this.shot.stampDur + 0.05,
-          ...camera.worldToScreen(c.x, c.y), size: c.size * camera.zoom,
-          targets, bracketsOnly: m.kind !== 'near',
+          id: m.id, name: def.name, color: def.color, label: DODGED[m.attack] || 'ESCAPED', tier: m.tier,
+          age: this.shot.miss, dur: this.shot.stampDur,
+          x: sc.x, y: sc.y, size: sz,
+          targets: [{ id: m.id, tier: m.tier, x: sc.x, y: sc.y, size: sz }],
+          bracketsOnly: false,
         };
       }
       const rawBubbles = (this.shot.bubbles || [this.shot]).filter((b) => b && b.text && b.age >= 0 && b.age < b.dur);
@@ -517,7 +670,9 @@ export class Game {
     } else if (this.state === GameState.RUNNING && this.view.countdown && this.goT < 0.45) {
       pres.countdown = { label: 'GO!', k: (this.goT + COUNT_STEP * 0) / 0.45 };
     }
-    if (this.state === GameState.RUNNING && this.view.hook && this.goT < HOOK.total) pres.hook = { alpha: hookAlpha(this.goT), t: this.goT, title: this.view.hookTitle, sub: this.view.hookSub };
+    if (this.state === GameState.RUNNING && !this.moment && this.view.hook && this.goT < HOOK.total) {
+      pres.hook = { alpha: hookAlpha(this.goT), t: this.goT, title: this.view.hookTitle, sub: this.view.hookSub };
+    }
     if (this.state === GameState.FINISHED) {
       const r = this.sim;
       const w = r.winner ? r.contestants.find((c) => c.id === r.winner) : null;

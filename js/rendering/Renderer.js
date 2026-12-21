@@ -2198,9 +2198,11 @@ export class Renderer {
         color: isStrike ? PALETTE.wall : PALETTE.text,
       });
 
-      if (dz.spec && view.textOverlays && !pres?.parry && !(pres?.closeCall && !pres.closeCall.bracketsOnly)) {
-        const { name } = dz.spec;
-        this.richText([[`PURPLE: ${name.toUpperCase()}  `, PALETTE.text], [tier.toUpperCase(), tierColor]],
+      const hasPres = pres && Object.prototype.hasOwnProperty.call(pres, 'attackBanner');
+      const banner = hasPres ? pres.attackBanner : (dz.spec && view.textOverlays && !pres?.parry && !pres?.lastWords && !pres?.lastWordsList?.length && !(pres?.closeCall && !pres.closeCall.bracketsOnly) && !pres?.hook && !pres?.callouts?.length ? { name: dz.spec.name, tier } : null);
+      if (banner && view.textOverlays) {
+        const bColor = TIER_COLOR[banner.tier] || tierColor;
+        this.richText([[`PURPLE: ${banner.name.toUpperCase()}  `, PALETTE.text], [banner.tier.toUpperCase(), bColor]],
           x, 130, { size: 21 });
       }
     }
@@ -2613,17 +2615,20 @@ export class Renderer {
 
     // Sort top-to-bottom (ties left-to-right) so tails stay short and never cross.
     const sorted = [...items].sort((a, b) => a.lw.y - b.lw.y || a.lw.x - b.lw.x);
+    const groupMeanX = sorted.reduce((s, it) => s + it.lw.x, 0) / sorted.length;
     const occupied = [...(avoidRects || [])];
+    const placedTails = [];
     const racers = (subjects && subjects.length ? subjects : items.map((it) => it.lw)).map((r) => {
       const h = (r.size || 24) / 2 + 5;
-      return { x0: r.x - h, y0: r.y - h, x1: r.x + h, y1: r.y + h };
+      return { id: r.id, x0: r.x - h, y0: r.y - h, x1: r.x + h, y1: r.y + h };
     });
     for (const it of sorted) {
-      it.place = this.lwPlaceMulti(it.lw, it.bw, it.bh, it.margin, occupied, racers, items.length > 1);
+      it.place = this.lwPlaceMulti(it.lw, it.bw, it.bh, it.margin, occupied, racers, items.length > 1, placedTails, groupMeanX);
       occupied.push({
         x0: it.place.bx - it.margin.l, y0: it.place.by - it.margin.t,
         x1: it.place.bx + it.bw + it.margin.r, y1: it.place.by + it.bh + it.margin.b,
       });
+      placedTails.push({ x0: it.place.ax, y0: it.place.ay, x1: it.place.tipX, y1: it.place.tipY });
     }
     // Render bubbles with longer tails first so closer bubbles always sit cleanly on top.
     const ordered = [...sorted].sort((a, b) => {
@@ -2725,8 +2730,8 @@ export class Renderer {
   }
 
   // Place one bubble inside LW_SAFE without overlapping occupied rects (other bubbles/stamps)
-  // and strongly preferring not to cover any racer square.
-  lwPlaceMulti(lw, bw, bh, m, occupied, racers, multi) {
+  // and strongly preferring not to cover any racer square or cross another bubble/tail.
+  lwPlaceMulti(lw, bw, bh, m, occupied, racers, multi, placedTails = [], groupMeanX = lw.x) {
     const S = Renderer.LW_SAFE;
     const ow = bw + m.l + m.r, oh = bh + m.t + m.b;
     const rx = lw.x, ry = lw.y;
@@ -2738,7 +2743,7 @@ export class Renderer {
       const iy = Math.min(a.y1 + pad, b.y1) - Math.max(a.y0 - pad, b.y0);
       return ix > 0 && iy > 0 ? ix * iy : 0;
     };
-    const segHitsRect = (x0, y0, x1, y1, r) => {
+    const segRectLen = (x0, y0, x1, y1, r) => {
       let t0 = 0, t1 = 1;
       const dx = x1 - x0, dy = y1 - y0;
       const clip = (p, q) => {
@@ -2748,8 +2753,18 @@ export class Renderer {
         else { if (t < t0) return false; if (t < t1) t1 = t; }
         return true;
       };
-      return clip(-dx, x0 - r.x0) && clip(dx, r.x1 - x0) && clip(-dy, y0 - r.y0) && clip(dy, r.y1 - y0) && t0 <= t1;
+      if (!(clip(-dx, x0 - r.x0) && clip(dx, r.x1 - x0) && clip(-dy, y0 - r.y0) && clip(dy, r.y1 - y0) && t0 <= t1)) return 0;
+      return (t1 - t0) * Math.hypot(dx, dy);
     };
+    const segsCross = (a, b) => {
+      const cross = (ux, uy, vx, vy) => ux * vy - uy * vx;
+      const d1 = cross(a.x1 - a.x0, a.y1 - a.y0, b.x0 - a.x0, b.y0 - a.y0);
+      const d2 = cross(a.x1 - a.x0, a.y1 - a.y0, b.x1 - a.x0, b.y1 - a.y0);
+      const d3 = cross(b.x1 - b.x0, b.y1 - b.y0, a.x0 - b.x0, a.y0 - b.y0);
+      const d4 = cross(b.x1 - b.x0, b.y1 - b.y0, a.x1 - b.x0, a.y1 - b.y0);
+      return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+    };
+    // Tail tip always reaches the speaker's edge facing the bubble anchor (no mid-air truncation).
     const computeTail = (ox0, oy0) => {
       const bx = ox0 + m.l, by = oy0 + m.t;
       const bcx = bx + bw / 2, bcy = by + bh / 2;
@@ -2760,23 +2775,21 @@ export class Renderer {
       else if (Math.abs(dxC) > Math.abs(dyC)) side = dxC > 0 ? 'left' : 'right';
       else side = dyC > 0 ? 'top' : 'bottom';
       const insetH = Math.min(20, bw * 0.28), insetV = Math.min(14, bh * 0.32);
-      let ax, ay, tipX, tipY;
+      let ax, ay;
       if (side === 'top') {
         ax = clamp(rx, bx + insetH, bx + bw - insetH); ay = by + bh;
-        tipX = clamp(rx, 8, VIEW_W - 8); tipY = ry - half + 2;
       } else if (side === 'bottom') {
         ax = clamp(rx, bx + insetH, bx + bw - insetH); ay = by;
-        tipX = clamp(rx, 8, VIEW_W - 8); tipY = ry + half - 2;
       } else if (side === 'left') {
         ax = bx + bw; ay = clamp(ry, by + insetV, by + bh - insetV);
-        tipX = rx - half + 2; tipY = clamp(ry, S.t, S.b);
       } else {
         ax = bx; ay = clamp(ry, by + insetV, by + bh - insetV);
-        tipX = rx + half - 2; tipY = clamp(ry, S.t, S.b);
       }
-      const maxReach = multi ? 86 : 52;
-      const dx = tipX - ax, dy = tipY - ay, dist = Math.hypot(dx, dy);
-      if (dist > maxReach) { tipX = ax + (dx / dist) * maxReach; tipY = ay + (dy / dist) * maxReach; }
+      const dtx = ax - rx, dty = ay - ry;
+      const edgeR = Math.max(4, half - 2);
+      const edgeScale = edgeR / Math.max(Math.abs(dtx), Math.abs(dty), 1);
+      const tipX = clamp(rx + dtx * edgeScale, 6, VIEW_W - 6);
+      const tipY = clamp(ry + dty * edgeScale, 6, VIEW_H - 6);
       return { bx, by, side, ax, ay, tipX, tipY };
     };
 
@@ -2789,12 +2802,18 @@ export class Renderer {
       cands.push({ ox0: x, oy0 });
     };
 
-    // 1. Direct neighbours around the speaker.
-    for (const gap of [16, 9]) {
-      addCand(rx - ow / 2, ry - half - gap - oh);
-      addCand(rx - ow / 2, ry + half + gap);
+    // 1. Direct & fanned neighbours around the speaker (above, below, sides, diagonals).
+    for (const gap of [16, 9, 28]) {
+      for (const sx of [0, -0.45 * ow, 0.45 * ow]) {
+        addCand(rx - ow / 2 + sx, ry - half - gap - oh);
+        addCand(rx - ow / 2 + sx, ry + half + gap);
+      }
       addCand(rx - half - gap - ow, clamp(ry - oh / 2, S.t, S.b - oh));
       addCand(rx + half + gap, clamp(ry - oh / 2, S.t, S.b - oh));
+      addCand(rx - half - gap - ow, clamp(ry - oh - 6, S.t, S.b - oh));
+      addCand(rx + half + gap, clamp(ry - oh - 6, S.t, S.b - oh));
+      addCand(rx - half - gap - ow, clamp(ry + 6, S.t, S.b - oh));
+      addCand(rx + half + gap, clamp(ry + 6, S.t, S.b - oh));
     }
     // 2. Stacked above/below/beside any already-placed bubble or stamp.
     for (const r of occupied) {
@@ -2802,14 +2821,19 @@ export class Renderer {
         addCand(tx, r.y0 - oh - 8);
         addCand(tx, r.y1 + 8);
       }
-      addCand(r.x0 - ow - 8, clamp(ry - oh / 2, S.t, S.b - oh));
-      addCand(r.x1 + 8, clamp(ry - oh / 2, S.t, S.b - oh));
+      for (const ty of [clamp(ry - oh / 2, S.t, S.b - oh), clamp(r.y0, S.t, S.b - oh), clamp(r.y1 - oh, S.t, S.b - oh)]) {
+        addCand(r.x0 - ow - 6, ty);
+        addCand(r.x1 + 6, ty);
+      }
     }
     // 3. Clean vertical sweep inside LW_SAFE as guaranteed non-overlapping fallback.
-    for (let y = S.t; y <= S.b - oh; y += 22) {
+    for (let y = S.t; y <= S.b - oh; y += 20) {
       const maxR = rightFor(y + oh);
+      const span = Math.max(0, maxR - ow - S.l - 4);
       addCand(rx - ow / 2, y);
       addCand(S.l + 2, y);
+      addCand(S.l + 2 + span * 0.33, y);
+      addCand(S.l + 2 + span * 0.67, y);
       addCand(maxR - ow - 2, y);
     }
 
@@ -2822,20 +2846,38 @@ export class Renderer {
       for (const r of racers) if (overlapArea(rect, r, 0) > 0) racerHits++;
       const tail = computeTail(c.ox0, c.oy0);
       let tailCross = 0;
-      for (const o of occupied) if (segHitsRect(tail.ax, tail.ay, tail.tipX, tail.tipY, o)) tailCross++;
+      for (const o of occupied) tailCross += segRectLen(tail.ax, tail.ay, tail.tipX, tail.tipY, o);
+      let tailCover = 0;
+      for (const pt of placedTails) tailCover += segRectLen(pt.x0, pt.y0, pt.x1, pt.y1, rect);
+      let tailTailCross = 0;
+      const seg = { x0: tail.ax, y0: tail.ay, x1: tail.tipX, y1: tail.tipY };
+      for (const pt of placedTails) if (segsCross(seg, pt)) tailTailCross++;
+      let tailRacerCross = 0;
+      for (const r of racers) if (r.id !== lw.id) tailRacerCross += segRectLen(tail.ax, tail.ay, tail.tipX, tail.tipY, r);
       const cx = c.ox0 + ow / 2, cy = c.oy0 + oh / 2;
       const dist = Math.hypot(cx - rx, cy - ry);
+      const tailLen = Math.hypot(tail.tipX - tail.ax, tail.tipY - tail.ay);
       const naturalSide = (ry < (S.t + S.b) * 0.48 && cy < ry) || (ry >= (S.t + S.b) * 0.48 && cy > ry) ? -20 : 0;
-      return { ok: true, overlap: 0, score: dist + racerHits * 800 + tailCross * 650 + naturalSide, tail };
+      // Gently fan bubbles outward from the cluster's horizontal centre so side-by-side racers leave room for neighbours.
+      const fanDir = multi && Math.abs(rx - groupMeanX) > 15 ? Math.sign(rx - groupMeanX) : 0;
+      const fanBias = fanDir ? -Math.max(-36, Math.min(36, (cx - rx) * fanDir * 0.35)) : 0;
+      // Small bonus for >= 6 px breathing room, never overriding clean non-crossing tails.
+      let tight = 0;
+      if (pad < 6) {
+        for (const o of occupied) if (overlapArea(rect, o, 6) > 0) { tight = 24; break; }
+      }
+      return {
+        ok: true, overlap: 0,
+        score: dist + tailLen * 0.65 + racerHits * 900 + tailCross * 36 + tailCover * 36 +
+          tailTailCross * 650 + tailRacerCross * 32 + naturalSide + fanBias + tight,
+        tail,
+      };
     };
 
     let best = null, bestScore = Infinity;
-    for (const pad of [6, 1]) {
-      for (const c of cands) {
-        const res = scoreCand(c, pad);
-        if (res.ok && res.score < bestScore) { best = res.tail; bestScore = res.score; }
-      }
-      if (best) break;
+    for (const c of cands) {
+      const res = scoreCand(c, 2);
+      if (res.ok && res.score < bestScore) { best = res.tail; bestScore = res.score; }
     }
     if (!best) {
       let minOv = Infinity, fallback = null;
@@ -2940,23 +2982,21 @@ export class Renderer {
 
     const bx = picked.ox0 + m.l, by = picked.oy0 + m.t;
     const insetH = Math.min(20, bw * 0.28), insetV = Math.min(14, bh * 0.32);
-    let ax, ay, tipX, tipY;
+    let ax, ay;
     if (picked.side === 'top') {
       ax = clamp(rx, bx + insetH, bx + bw - insetH); ay = by + bh;
-      tipX = clamp(rx, 8, VIEW_W - 8); tipY = ry - half + 2;
     } else if (picked.side === 'bottom') {
       ax = clamp(rx, bx + insetH, bx + bw - insetH); ay = by;
-      tipX = clamp(rx, 8, VIEW_W - 8); tipY = ry + half - 2;
     } else if (picked.side === 'left') {
       ax = bx + bw; ay = clamp(ry, by + insetV, by + bh - insetV);
-      tipX = rx - half + 2; tipY = clamp(ry, S.t, S.b);
     } else {
       ax = bx; ay = clamp(ry, by + insetV, by + bh - insetV);
-      tipX = rx + half - 2; tipY = clamp(ry, S.t, S.b);
     }
-    // Cap tail reach if clamped far from an extreme corner.
-    const dx = tipX - ax, dy = tipY - ay, dist = Math.hypot(dx, dy);
-    if (dist > 52) { tipX = ax + (dx / dist) * 52; tipY = ay + (dy / dist) * 52; }
+    const dtx = ax - rx, dty = ay - ry;
+    const edgeR = Math.max(4, half - 2);
+    const edgeScale = edgeR / Math.max(Math.abs(dtx), Math.abs(dty), 1);
+    const tipX = clamp(rx + dtx * edgeScale, 6, VIEW_W - 6);
+    const tipY = clamp(ry + dty * edgeScale, 6, VIEW_H - 6);
     return { bx, by, side: picked.side, ax, ay, tipX, tipY };
   }
 
@@ -3130,8 +3170,11 @@ export class Renderer {
       ctx.fillStyle = ink; drawCloud(2.2, 0, 0);
       ctx.fillStyle = accent; drawCloud(0, 0, 0);
       ctx.fillStyle = fill; drawCloud(-3.2, 0, 0);
-      // Trailing thought-cloud dots pointing at the racer (faded hollow rings on death).
-      const dots = alive ? [[0.42, 6], [0.8, 3.6]] : [[0.3, 4.8], [0.58, 3]];
+      // Trailing thought-cloud dots pointing all the way to the racer (faded hollow rings on death).
+      const dist = Math.hypot(g.tipX - g.ax, g.tipY - g.ay);
+      const dots = alive
+        ? (dist > 60 ? [[0.28, 6.4], [0.58, 5.0], [0.85, 3.5]] : [[0.42, 6], [0.82, 3.6]])
+        : [[0.3, 4.8], [0.58, 3]];
       for (const [u, r] of dots) {
         const dx = g.ax + (g.tipX - g.ax) * u;
         const dy = g.ay + (g.tipY - g.ay) * u;

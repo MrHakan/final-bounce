@@ -17,6 +17,13 @@ import { VIEW_W, VIEW_H } from '../config/presets.js';
 // Screen area (logical px) the course is fitted into: below the HUD band,
 // above the caption zone, with side gutters.
 export const FRAME = { x: 22, y: 118, w: VIEW_W - 22 - 40, h: VIEW_H - 118 - 132, maxZoom: 1.3 };
+export const FRAME_CX = FRAME.x + FRAME.w / 2;
+export const FRAME_CY = FRAME.y + FRAME.h / 2;
+
+// Critically damped spring frequencies for speaker-centred moment camera (settles in ~0.35-0.45 s).
+const SHOT_OMEGA_POS = 10.5;
+const SHOT_OMEGA_ZOOM = 9.5;
+const SHOT_MAX_TVEL = 260;
 
 // Circular inset camera (screen space, logical px).
 export const PIP = { x: VIEW_W - 96, y: VIEW_H - 236, r: 68, zoom: 2.2 };
@@ -143,6 +150,7 @@ export class Camera {
     this.pip = null; // { id, x, y, alpha }
     this.closeCam = true;
     this.follow = null;
+    this.shotCam = null;
   }
 
   // bounds: bounding box of the course.
@@ -153,7 +161,18 @@ export class Camera {
     this.bounds = bounds || { x: 0, y: 0, w, h };
     this.pip = null;
     this.follow = null;
+    this.shotCam = null;
     this._init = false;
+  }
+
+  resetShot() {
+    this.shotCam = null;
+    this.shotSpot = null;
+  }
+
+  // World-space centre of the safe frame (FRAME_CX, FRAME_CY).
+  centre() {
+    return { x: this.x + FRAME_CX / this.zoom, y: this.y + FRAME_CY / this.zoom };
   }
 
   // Auto: close follow camera when `closeCam` is on (any map). With it off,
@@ -387,74 +406,121 @@ export class Camera {
     return [x + ox, y + oy];
   }
 
-  // Keep tracking the pack underneath the shot so the return has no jump.
+  // Critically damped speaker-centred moment camera. Smoothly eases into a
+  // moment, tracks the active speaker (or centroid of multiple speakers) as
+  // they move, glides without jumps when the speaker set changes, and eases
+  // seamlessly back to the underlying base camera when the moment ends.
+  updateShot(target, dt) {
+    const baseCx = this.x + FRAME_CX / this.zoom;
+    const baseCy = this.y + FRAME_CY / this.zoom;
+    const baseLz = Math.log(Math.max(0.1, this.zoom));
+
+    if (!target && !this.shotCam) return;
+
+    if (!this.shotCam) {
+      const f = this.follow;
+      this.shotCam = {
+        cx: baseCx, cy: baseCy,
+        vx: f ? f.vx : 0, vy: f ? f.vy : 0,
+        relVx: f ? f.vx : 0, relVy: f ? f.vy : 0,
+        lz: baseLz, vz: f ? f.vz : 0,
+        pipFade: 1,
+        key: null, prevTx: baseCx, prevTy: baseCy,
+      };
+    }
+
+    if (dt <= 0) return;
+
+    const s = this.shotCam;
+    const tx = target ? target.cx : baseCx;
+    const ty = target ? target.cy : baseCy;
+    const tlz = target ? Math.log(Math.max(0.5, target.zoom)) : baseLz;
+    const key = target ? target.key : '__return__';
+
+    // In the moving reference frame of an unchanged speaker set, offset decays
+    // smoothly to 0 with zero steady-state tracking lag. Whenever the speaker set
+    // changes (or on moment start/end), re-anchor the offset to the new target so
+    // the camera glides smoothly (~0.35-0.45 s) with continuous position & velocity.
+    let oldRelX, oldRelY, tvx = 0, tvy = 0;
+    if (key === s.key) {
+      oldRelX = s.cx - s.prevTx;
+      oldRelY = s.cy - s.prevTy;
+      tvx = (tx - s.prevTx) / dt;
+      tvy = (ty - s.prevTy) / dt;
+      const spd = Math.hypot(tvx, tvy);
+      if (spd > SHOT_MAX_TVEL) {
+        tvx = (tvx / spd) * SHOT_MAX_TVEL;
+        tvy = (tvy / spd) * SHOT_MAX_TVEL;
+      }
+    } else {
+      oldRelX = s.cx - tx;
+      oldRelY = s.cy - ty;
+      s.relVx = s.vx;
+      s.relVy = s.vy;
+    }
+    s.key = key;
+    s.prevTx = tx;
+    s.prevTy = ty;
+
+    const [nextRelX, nextRelVx] = spring(oldRelX, 0, s.relVx, SHOT_OMEGA_POS, dt);
+    const [nextRelY, nextRelVy] = spring(oldRelY, 0, s.relVy, SHOT_OMEGA_POS, dt);
+    s.cx = tx + nextRelX; s.cy = ty + nextRelY;
+    s.relVx = nextRelVx; s.relVy = nextRelVy;
+    s.vx = tvx + nextRelVx; s.vy = tvy + nextRelVy;
+    [s.lz, s.vz] = spring(s.lz, tlz, s.vz, SHOT_OMEGA_ZOOM, dt);
+
+    const pipGoal = target ? 0 : 1;
+    s.pipFade += (pipGoal - s.pipFade) * (1 - Math.exp(-dt / 0.14));
+
+    if (!target) {
+      const z = Math.exp(s.lz);
+      const errPx = Math.hypot(s.cx - baseCx, s.cy - baseCy) * z;
+      const errZ = Math.abs(s.lz - baseLz);
+      if (errPx < 0.5 && errZ < 0.004 && Math.hypot(s.relVx, s.relVy) * z < 15) {
+        this.shotCam = null;
+      }
+    }
+  }
+
+  // Return a camera view using the active shot spring, or `this` when idle.
+  shotView() {
+    if (!this.shotCam) return this;
+    const s = this.shotCam;
+    const cam = Object.create(this);
+    cam.zoom = Math.exp(s.lz);
+    cam.x = s.cx - FRAME_CX / cam.zoom;
+    cam.y = s.cy - FRAME_CY / cam.zoom;
+    cam.pip = this.pip && s.pipFade > 0.02 ? { ...this.pip, alpha: this.pip.alpha * s.pipFade } : null;
+    return cam;
+  }
+
+  // Stateless close-up helper (used by witness visibility checks and direct callers).
   closeUp(victim, killer, contact, k, speaker = null, pan = 0, extras = null) {
     const cam = Object.create(this);
-    const all = extras && extras.length ? extras : [victim, killer].filter(Boolean);
+    const all = extras && extras.length ? extras : [victim].filter(Boolean);
     let targetZoom = contact.zoom ?? 3.8;
-    // For multi-subject shots, back off zoom if live subjects are wider than planned.
     if (all.length > 1) {
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
       for (const c of all) { x0 = Math.min(x0, c.x); x1 = Math.max(x1, c.x); y0 = Math.min(y0, c.y); y1 = Math.max(y1, c.y); }
-      const zx = (FRAME.w - 2 * FOLLOW.shotPad) / Math.max(24, x1 - x0 + 28);
-      const zy = (FRAME.h * 0.62 - 2 * FOLLOW.shotPad) / Math.max(24, y1 - y0 + 28);
-      targetZoom = Math.max(1.4, Math.min(targetZoom, zx, zy));
+      const zx = (FRAME.w - 140) / Math.max(24, x1 - x0 + 12);
+      const zy = (FRAME.h - (all.length >= 3 ? 280 : 220)) / Math.max(24, y1 - y0 + 12);
+      targetZoom = Math.max(1.35, Math.min(targetZoom, zx, zy));
     }
     cam.zoom = this.zoom + (targetZoom - this.zoom) * k;
-    const threat = killer || contact;
-    // The spot slides across the screen at an even pace while the zoom grows,
-    // instead of hanging back and rushing in at the end.
-    const blend = (origin, centre, target) =>
-      target - (centre * k + (target - origin) * this.zoom * (1 - k)) / cam.zoom;
-    // Where the spot lands on screen, fixed for the whole shot. A fresh camera
-    // (the witness check) keeps the usual spot.
-    let sx = VIEW_W * 0.48, sy = contact.kind === 'parry' ? VIEW_H * 0.57 : VIEW_H * 0.55;
-    if (this.follow) {
-      if (this.shotFrom?.moment !== contact) {
-        // Not so far off-centre that any framed racer or killer ends up cut by the frame edge.
-        const z1 = targetZoom, pad = FOLLOW.shotPad;
-        const roam = (axis, at, r, lo, hi) => {
-          let a = at - r, b = at + r;
-          for (const c of all) {
-            if (!c) continue;
-            const o = (c[axis] - contact[axis]) * z1;
-            a = Math.max(a, lo + pad - o); b = Math.min(b, hi - pad - o);
-          }
-          const v = (contact[axis] - this[axis]) * this.zoom;
-          return a > b ? at : Math.max(a, Math.min(b, v));
-        };
-        this.shotFrom = {
-          moment: contact,
-          x: roam('x', sx, FOLLOW.shotRoamX * VIEW_W, FRAME.x, FRAME.x + FRAME.w),
-          y: roam('y', sy, FOLLOW.shotRoamY * VIEW_H, FRAME.y, FRAME.y + FRAME.h),
-        };
-      }
-      sx = this.shotFrom.x; sy = this.shotFrom.y;
+    let focusX = 0, focusY = 0;
+    for (const c of all) { focusX += c.x; focusY += c.y; }
+    focusX /= Math.max(1, all.length);
+    focusY /= Math.max(1, all.length);
+    if (speaker && pan > 0) {
+      focusX += (speaker.x - focusX) * pan;
+      focusY += (speaker.y - focusY) * pan;
     }
-    // Hold on the contact spot: racers bouncing near it don't move the frame,
-    // and one that wanders off is followed softly. Only pan as far as the new
-    // speaker needs.
-    const aim = (axis, margin) => {
-      const band = (axis === 'x' ? VIEW_W * FOLLOW.shotHoldX : VIEW_H * FOLLOW.shotHoldY) / cam.zoom;
-      let focusPt;
-      if (extras && extras.length > 1) {
-        let lo = Infinity, hi = -Infinity;
-        for (const c of extras) { lo = Math.min(lo, c[axis]); hi = Math.max(hi, c[axis]); }
-        focusPt = (lo + hi) * 0.5;
-      } else if (contact.kind === 'parry') {
-        const dir = axis === 'x' ? (contact.dirX || 0) : (contact.dirY || 0);
-        focusPt = victim[axis] + dir * 7;
-      } else {
-        focusPt = victim[axis] * 0.6 + threat[axis] * 0.25 + contact[axis] * 0.15;
-      }
-      const d = focusPt - contact[axis];
-      const target = contact[axis] + d - band * Math.tanh(d / band);
-      if (!speaker) return target;
-      const delta = speaker[axis] - target;
-      return target + pan * (delta - Math.max(-margin, Math.min(margin, delta)));
-    };
-    cam.x = blend(this.x, sx, aim('x', 24));
-    cam.y = blend(this.y, sy, aim('y', 32));
+    const baseCx = this.x + FRAME_CX / this.zoom;
+    const baseCy = this.y + FRAME_CY / this.zoom;
+    const cx = baseCx + (focusX - baseCx) * k;
+    const cy = baseCy + (focusY - baseCy) * k;
+    cam.x = cx - FRAME_CX / cam.zoom;
+    cam.y = cy - FRAME_CY / cam.zoom;
     cam.pip = this.pip && { ...this.pip, alpha: this.pip.alpha * (1 - k) };
     return cam;
   }
