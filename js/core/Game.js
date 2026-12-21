@@ -42,6 +42,7 @@ export const EVENT_MAP = {
   attackTell: 'danger:attackTell',
   attack: 'danger:attack',
   attackEscape: 'danger:attackEscape',
+  parry: 'danger:parry',
   finish: 'contestant:finish',
   leadChange: 'race:leadChange',
   antiStuck: 'debug:antiStuck',
@@ -53,6 +54,12 @@ export const DODGED = {
   lunge: 'DODGED THE LUNGE', lash: 'DODGED THE LASH', jaws: 'ESCAPED THE JAWS',
   wave: 'OUTRAN THE TIDAL WAVE', eruption: 'SURVIVED THE ERUPTION', surge: 'DODGED THE SURGE',
   blade: 'DODGED THE BLADE',
+};
+
+// What a parry slapped back, after the racer's name.
+export const PARRIED = {
+  lunge: 'PARRIED THE LUNGE', lash: 'PARRIED THE LASH', jaws: 'PARRIED THE JAWS',
+  wave: 'PARRIED THE TIDAL WAVE', eruption: 'PARRIED THE ERUPTION', surge: 'PARRIED THE SURGE',
 };
 
 export function courseBounds(level) {
@@ -164,7 +171,9 @@ export class Game {
     this.completeSent = false;
     this.paused = false;
     this.moment = this.shot = null;
+    this.parryDir = null;
     this.nextClose = 0;
+    this.parryPlayedTick = -1;
     this.finishUntil = 0;
     this.tickDt = DT;
     this.camera.shakeAmp = 0;
@@ -243,9 +252,16 @@ export class Game {
         steps++;
         const tick = this.sim.tick;
         // Latch the setting at the start, never cut into or out of a shot.
-        if (this.moment && tick === this.moment.end) this.moment = this.shot = null;
-        if (!this.moment) this.moment = this.moments.find((m) => m.start === tick);
+        if (this.moment && tick === this.moment.end) { this.moment = this.shot = null; this.parryDir = null; }
+        if (!this.moment) {
+          this.moment = this.moments.find((m) => m.start === tick);
+          if (this.moment?.kind === 'parry') this.parryDir = this.resolveParryDir(this.moment);
+        }
         if (this.sim.events.length) this.dispatch(this.sim.events);
+        if (this.moment && this.moment.kind === 'parry' && tick === this.moment.tick) {
+          this.parryDir = this.resolveParryDir(this.moment);
+          this.triggerParry(this.moment);
+        }
         this.closeCallsAt(tick);
         this.tickDt = this.moment ? tickSeconds(this.moment)[tick - this.moment.start] : tick < this.finishUntil ? DT / SLOWMO.factor : DT;
         if (this.sim.ended) break;
@@ -281,10 +297,46 @@ export class Game {
 
   dispatch(events) {
     for (const e of events) {
+      if (e.type === 'parry') {
+        if (this.parryPlayedTick === e.tick) continue;
+        this.parryPlayedTick = e.tick;
+      }
       this.react(e);
       const name = EVENT_MAP[e.type];
       if (name) this.bus.emit(name, e);
     }
+  }
+
+  resolveParryDir(m) {
+    const c = this.sim.contestants.find((r) => r.id === m.id);
+    const ix = c ? c.x : m.x, iy = c ? c.y : m.y;
+    const dz = this.sim.danger, f = this.sim.field;
+    if (dz?.arrival?.size && f) {
+      let bestD = 56, bx = 0, by = 0;
+      const T = f.tile;
+      for (const [idx, at] of dz.arrival) {
+        if (dz.phase === 'strike' && at > dz.sweep + 0.3) continue;
+        const wx = (idx % f.cols) * T + T * 0.5, wy = ((idx / f.cols) | 0) * T + T * 0.5;
+        const d = Math.hypot(wx - ix, wy - iy);
+        if (d > 2 && d < bestD) { bestD = d; bx = wx - ix; by = wy - iy; }
+      }
+      if (bestD < 56) return { dirX: bx / bestD, dirY: by / bestD };
+    }
+    return { dirX: m.dirX ?? 0, dirY: m.dirY ?? 1 };
+  }
+
+  triggerParry(m) {
+    if (this.parryPlayedTick === m.tick) return;
+    this.parryPlayedTick = m.tick;
+    const c = this.sim.contestants.find((r) => r.id === m.id);
+    const ix = c ? c.x : m.x, iy = c ? c.y : m.y;
+    const dir = this.parryDir || m;
+    const hx = ix + (dir.dirX || 0) * 10, hy = iy + (dir.dirY || 0) * 10;
+    this.particles.burst(hx, hy, '#ffca54', 10, 125, 0.55, 3.2);
+    this.particles.burst(hx, hy, '#9468d8', 8, 105, 0.5, 3.0);
+    this.particles.burst(hx, hy, '#fffdf6', 6, 90, 0.4, 2.4);
+    if (this.view.shake) this.camera.shake(4);
+    this.bus.emit('danger:parry', { actor: m.id, attack: m.attack, tick: m.tick, x: hx, y: hy });
   }
 
   // A racer's closest brush with a strike, surge or blade it escaped (planned
@@ -341,6 +393,11 @@ export class Game {
         P.burst(e.x, e.y, def.color, 7, 80, 0.45, 2.8);
         if (shake) cam.shake(2);
         break;
+      case 'parry':
+        P.burst(e.x, e.y, '#ffca54', 10, 125, 0.55, 3.2);
+        P.burst(e.x, e.y, '#9468d8', 8, 105, 0.5, 3.0);
+        if (shake) cam.shake(4);
+        break;
       case 'weaponBreak':
         P.burst(e.x, e.y, '#e7eaee', 5, 60, 0.35, 2);
         this.callout([['THE BLADE BROKE', WHITE]], 0.9);
@@ -370,34 +427,84 @@ export class Game {
   // Use the same sub-tick positions as the drawn squares, even at 1/6 speed.
   subject(id) {
     const c = this.sim.contestants.find((r) => r.id === id);
+    if (!c) return { x: this.moment?.x ?? 0, y: this.moment?.y ?? 0, alive: true, size: 12 };
     const a = c.alive ? this.alpha : 1;
     return { x: c.px + (c.x - c.px) * a, y: c.py + (c.y - c.py) * a, alive: c.alive, size: c.size };
   }
 
   shotCamera() {
     if (!this.shot) return this.camera;
-    const { id, killer, reply } = this.moment;
+    const m = this.moment;
+    const { id, killer, reply } = m;
     const speaker = reply && this.shot.pan > 0 ? this.subject(reply.id) : null;
-    return this.camera.closeUp(this.subject(id), killer && this.subject(killer), this.moment, this.shot.focus,
-      speaker, this.shot.pan);
+    let extras = null;
+    if (m.kind === 'group' || (m.kind === 'near' && m.escapers?.length > 1) || m.escapers?.length) {
+      const seen = new Set();
+      extras = [];
+      const add = (rid) => { if (rid && !seen.has(rid)) { seen.add(rid); extras.push(this.subject(rid)); } };
+      if (m.victims) for (const v of m.victims) { add(v.id); if (v.killer) add(v.killer); }
+      if (m.escapers) for (const e of m.escapers) add(e.id);
+      if (!extras.length) add(id);
+    }
+    return this.camera.closeUp(this.subject(id), killer && this.subject(killer), m, this.shot.focus,
+      speaker, this.shot.pan, extras);
   }
 
   presentation(camera = this.shotCamera()) {
     const pres = { intro: null, countdown: null, callouts: this.callouts, card: null };
-    if (this.shot && this.moment.kind === 'near' && this.shot.miss > -0.05 && this.shot.miss < this.shot.stampDur) {
-      const { id, attack, tier } = this.moment;
-      const c = this.subject(id), def = contestantById(id);
-      pres.closeCall = { name: def.name, color: def.color, label: DODGED[attack], tier, age: this.shot.miss + 0.05,
-        dur: this.shot.stampDur + 0.05, ...camera.worldToScreen(c.x, c.y), size: c.size * camera.zoom };
+    if (this.shot) {
+      const m = this.moment;
       pres.callouts = [];
-    }
-    if (this.shot && this.shot.age >= 0 && this.shot.age < this.shot.dur) {
-      const { id, text, kind, age, dur, shown } = this.shot;
-      const c = this.subject(id);
-      const { name, color, light, dark } = contestantById(id);
-      pres.lastWords = { kind, id, name, color, light, dark, persona: personaById(id), text, shown, age, dur,
-        ...camera.worldToScreen(c.x, c.y), size: c.size * camera.zoom, alive: c.alive };
-      pres.callouts = [];
+      if (m.kind === 'parry') {
+        const c = this.subject(m.id), def = contestantById(m.id);
+        const sc = camera.worldToScreen(c.x, c.y);
+        const dir = this.parryDir || m;
+        pres.parry = {
+          id: m.id, name: def.name, color: def.color, light: def.light, dark: def.dark,
+          attack: m.attack, label: PARRIED[m.attack] || 'PARRIED THE PURPLE',
+          stamp: m.stamp || 'SLAP!', hit: this.shot.hit, stampDur: this.shot.stampDur,
+          focus: this.shot.focus, worldX: c.x, worldY: c.y,
+          dirX: dir.dirX ?? 0, dirY: dir.dirY ?? 1,
+          x: sc.x, y: sc.y, size: c.size * camera.zoom, worldSize: c.size,
+        };
+      }
+      if ((m.kind === 'near' || m.escapers?.length) && this.shot.miss > -0.05 && this.shot.miss < this.shot.stampDur) {
+        const list = m.escapers?.length ? m.escapers : [{ id: m.id, attack: m.attack, tier: m.tier }];
+        const lead = m.kind === 'near' ? { id: m.id, attack: m.attack, tier: m.tier } : list[0];
+        const c = this.subject(lead.id), def = contestantById(lead.id);
+        const targets = list.map((e) => {
+          const ec = this.subject(e.id);
+          return { id: e.id, tier: e.tier, ...camera.worldToScreen(ec.x, ec.y), size: ec.size * camera.zoom };
+        });
+        pres.closeCall = {
+          name: def.name, color: def.color, label: DODGED[lead.attack] || 'ESCAPED', tier: lead.tier,
+          age: this.shot.miss + 0.05, dur: this.shot.stampDur + 0.05,
+          ...camera.worldToScreen(c.x, c.y), size: c.size * camera.zoom,
+          targets, bracketsOnly: m.kind !== 'near',
+        };
+      }
+      const rawBubbles = (this.shot.bubbles || [this.shot]).filter((b) => b && b.text && b.age >= 0 && b.age < b.dur);
+      if (rawBubbles.length) {
+        const list = rawBubbles.map((b) => {
+          const c = this.subject(b.id);
+          const { name, color, light, dark } = contestantById(b.id);
+          return {
+            kind: b.kind, id: b.id, name, color, light, dark, persona: personaById(b.id),
+            text: b.text, shown: b.shown, age: b.age, dur: b.dur,
+            ...camera.worldToScreen(c.x, c.y), size: c.size * camera.zoom, alive: c.alive,
+          };
+        });
+        pres.lastWords = list[0];
+        pres.lastWordsList = list;
+        // Pass all framed subjects so multi-bubble layout avoids covering any racer.
+        const subjIds = new Set(list.map((b) => b.id));
+        if (m.victims) for (const v of m.victims) subjIds.add(v.id);
+        if (m.escapers) for (const e of m.escapers) subjIds.add(e.id);
+        pres.shotSubjects = [...subjIds].map((rid) => {
+          const rc = this.subject(rid);
+          return { id: rid, ...camera.worldToScreen(rc.x, rc.y), size: rc.size * camera.zoom, alive: rc.alive };
+        });
+      }
     }
     if (this.state === GameState.COUNTDOWN) {
       const introLen = this.view.intro ? INTRO : 0;
