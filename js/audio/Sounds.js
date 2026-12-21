@@ -48,10 +48,10 @@ function noise(e, when, { type = 'bandpass', freq = 1200, q = 1, to = null, atta
 export const SOUNDS = {
   babble: {
     throttle: 0.025, priority: true,
-    play(e, t, { pitch, wave, shift, rate, wobble, syllable }) {
+    play(e, t, { pitch, wave, shift, rate, wobble, syllable, quiet }) {
       const bend = Math.sin((syllable + 1) * 2.4) * wobble * 7;
       const freq = 255 * semis(pitch + shift + bend);
-      const gain = wave === 'square' || wave === 'sawtooth' ? 0.031 : 0.065;
+      const gain = (wave === 'square' || wave === 'sawtooth' ? 0.031 : 0.065) * (quiet ? 0.6 : 1); // quiet: talk box
       return tone(e, t, { type: wave, freq, to: freq * (syllable % 2 ? 0.84 : 1.13),
         attack: 0.008, decay: Math.min(0.095, 0.78 / rate), gain });
     },

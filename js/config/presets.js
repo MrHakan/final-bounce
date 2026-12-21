@@ -158,7 +158,9 @@ export const VIEW_DEFAULTS = {
   trails: true,
   shake: true,
   textOverlays: true,
-  talk: 'full',            // full | last | off
+  talk: 'full',            // full | last | off (full also has the talk box between moments)
+  champion: '',            // colour id that wears the crown, e.g. last season's winner
+  memory: null,            // earlier races the racers may talk about (see core/Talks.js)
   hud: true,
   hook: true,              // non-blocking title over the first seconds of the race
   hookTitle: '',           // hook text override ('' = WHO ESCAPES THE FLOOD?), e.g. a series title

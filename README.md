@@ -180,6 +180,18 @@ The seed, the speaker and the event tick pick each line; a line is never used
 twice in a race (until a pool is exhausted). Replays and exports use the same
 timing at 1×.
 
+#### Talk box
+
+In *Full*, the racers also talk between the moments, in a box under the HUD:
+one line at a time, with the speaker's face. The scripts are in
+`js/config/talks.js` (pairs, groups, alone, after a loss) and `js/core/Talks.js`
+plans them from the finished result, so every speaker stays in the race until the
+talk is over. It keeps clear of close-ups, the title, callouts and the last 3 s.
+
+Two optional view settings are for series: `view.memory` lets racers talk about
+earlier races (`{ cuts: [{ by, of }], winner, second, streak: { id, n }, doomed,
+champion, final, told }`), and `view.champion` puts a crown on that colour.
+
 ### Close calls
 
 A racer that escapes by a hair gets a moment too. After a race is generated it

@@ -17,6 +17,8 @@ import { LAYOUT, DT, SIM_HZ, CONTESTANTS, resolveRaceConfig } from '../config/pr
 import { PERSONAS } from '../config/personas.js';
 import { LINES, PAIRS, RELATIONS } from '../config/dialogue.js';
 import { PHEW } from '../config/phew.js';
+import { TALKS, LIMITS, MEMORY, TURNS } from '../config/talks.js';
+import { planTalks, talkAt, talkTime, memoryTalks } from '../core/Talks.js';
 import { makeWall } from '../entities/Wall.js';
 import { makeBarrier } from '../entities/Barrier.js';
 import { recordingSupport } from '../recording/Recorder.js';
@@ -1219,6 +1221,88 @@ export const TESTS = [
       if (amp <= 0.1 && rms < want * 0.9) return `amp ${amp}: rms ${rms.toFixed(3)} below ${want.toFixed(3)}`;
     }
     return true;
+  }],
+  ['Talks: every script is short, in character and never speaks for an unknown racer', () => {
+    const ids = CONTESTANTS.map((c) => c.id);
+    const seen = new Set();
+    const bad = (id, text) => text.length > (LIMITS[id] || LIMITS.default) || /[^\x20-\x7e]/.test(text) ||
+      (PERSONAS[id].case === 'upper' && text.replace(/\{\w+\}/g, '') !== text.replace(/\{\w+\}/g, '').toUpperCase()) ||
+      (PERSONAS[id].case === 'lower' && text !== text.toLowerCase());
+    for (const t of TALKS) {
+      if (seen.has(t.id)) return `duplicate ${t.id}`;
+      seen.add(t.id);
+      if (t.lines.length < 3 || t.lines.length > 8) return `${t.id} has ${t.lines.length} lines`;
+      for (const [id, text] of t.lines) {
+        if (!ids.includes(id)) return `${t.id}: who is ${id}?`;
+        if (bad(id, text)) return `${t.id}: ${text}`;
+        if (text.includes('{dead}') && t.when !== 'loss') return `${t.id}: {dead} without a loss`;
+      }
+    }
+    for (const a of ids) {
+      if (TALKS.filter((t) => t.lines.every(([id]) => id === a)).length < 3) return `${a} has no talks alone`;
+      for (const b of ids) if (a < b && !TALKS.some((t) => new Set(t.lines.map(([id]) => id)).size === 2 && [a, b].every((x) => t.lines.some(([id]) => id === x)))) return `${a} and ${b} never talk`;
+      for (const kind of Object.keys(MEMORY)) {
+        const turns = MEMORY[kind][a];
+        if (!turns || turns.length < 3 || turns.length > TURNS.length) return `${kind}/${a} is incomplete`;
+        for (const text of turns.flat()) if (bad(a, text)) return `${kind}/${a}: ${text}`;
+      }
+    }
+    return true;
+  }],
+  ['Talks: nobody speaks after leaving, lines are readable and stay clear of the moments', () => {
+    const memory = { cuts: [{ by: 'red', of: 'teal' }], winner: 'orange', second: 'pink', champion: 'blue', final: true };
+    let talks = 0, remembered = 0;
+    for (let i = 0; i < 12; i++) {
+      const { level, result } = generateLevel(`TALK-${i}`, resolveRaceConfig('medium', { racers: 8, purple: 'hunter' }), { forceTestRun: true });
+      const moments = planLastWords(result, 'first', level);
+      const finish = result.log.find((e) => e.type === 'finish');
+      const plan = planTalks(result, moments, { finish, memory });
+      if (JSON.stringify(plan) !== JSON.stringify(planTalks(result, moments, { finish, memory }))) return 'not deterministic';
+      const out = Object.fromEntries(result.contestants.map((c) => [c.id, Infinity]));
+      for (const e of result.log) if (e.type === 'kill') out[e.target] = Math.min(out[e.target], e.tick * DT); else if (e.type === 'dangerDeath' || e.type === 'finish') out[e.actor] = Math.min(out[e.actor], e.tick * DT);
+      let free = 2.8;
+      for (const t of plan) {
+        talks++;
+        if (/^(grudge|streak|rival|doomed|crown)-/.test(t.id)) remembered++;
+        if (t.start < free || t.end > finish.tick * DT - 3 + 1e-9) return `${t.id} is outside the quiet time`;
+        if (moments.some((m) => t.start < m.end * DT && t.end > m.start * DT)) return `${t.id} runs into a close-up`;
+        for (const l of t.lines) {
+          if (l.dur < talkTime(l.text) || l.type > l.dur / 2) return `${t.id}: too fast`;
+          if (out[l.id] <= l.at + l.dur) return `${t.id}: ${l.id} speaks after leaving`;
+          if (/[{}]/.test(l.text)) return `${t.id}: empty slot`;
+          if (talkAt(plan, l.at + 0.01)?.text !== l.text) return `${t.id}: line not shown`;
+        }
+        free = t.end;
+      }
+    }
+    if (talks < 12 || !remembered) return `${talks} talks, ${remembered} about earlier races`;
+    const told = memoryTalks({ cuts: [{ by: 'red', of: 'teal' }] }, ['red', 'teal'], 'X')[0];
+    return (told.id === 'grudge-teal-red' && told.lines[0][0] === 'teal' && told.lines[1][0] === 'red') || 'the wrong racer holds the grudge';
+  }],
+  ['Talks: same race with or without them, same lines at 30 and 144 fps, one text at a time', () => {
+    const game = new Game({ getContext: () => null }, new EventBus());
+    game.generate('TALK-1', resolveRaceConfig('medium', { racers: 8, purple: 'hunter' }));
+    let blips = 0;
+    game.bus.on('speech:blip', (e) => { if (e.quiet) blips++; });
+    const runs = [];
+    for (const [talk, fps] of [['off', 60], ['full', 30], ['full', 144]]) {
+      game.view.talk = talk;
+      blips = 0;
+      game.restart();
+      const lines = new Set();
+      while (game.state === 'RUNNING') {
+        game.update(1 / fps);
+        const { pres } = game.frameArgs();
+        if (!pres.talk) continue;
+        if (game.moment || pres.hook || pres.callouts.length || pres.attackBanner || pres.lastWords) return `${talk} ${fps}: talk on top of another text`;
+        lines.add(pres.talk.text);
+      }
+      runs.push({ lines: [...lines].join('|'), end: game.sim.tick, order: game.sim.finishOrder.join(), blips });
+    }
+    const [off, slow, fast] = runs;
+    if (off.lines || off.blips) return 'off still talks';
+    if (!slow.lines || slow.lines !== fast.lines || !slow.blips || slow.blips !== fast.blips) return 'frame rate changes the talk';
+    return (off.end === slow.end && off.end === fast.end && off.order === slow.order && off.order === fast.order) || 'talks changed the race';
   }],
   ['generated maps pass structural validation (30 seeds, all presets)', () => {
     for (const p of ['short', 'medium', 'chaos', 'long']) {
