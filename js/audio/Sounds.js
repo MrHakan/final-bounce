@@ -197,6 +197,17 @@ export const SOUNDS = {
       return 0.4;
     },
   },
+  parry: {
+    // Sharp leather-glove slap crack, heavy purple recoil thud, then a brassy triumph chime.
+    throttle: 0.5, priority: true,
+    play(e, t) {
+      noise(e, t, { type: 'highpass', freq: 1800, to: 600, attack: 0.001, decay: 0.08, gain: 0.42 });
+      tone(e, t, { type: 'square', freq: 420, to: 110, attack: 0.002, decay: 0.12, gain: 0.22 });
+      tone(e, t + 0.02, { type: 'sine', freq: 140, to: 42, attack: 0.005, decay: 0.28, gain: 0.32 });
+      [587.33, 880, 1174.66].forEach((f, i) => tone(e, t + 0.09 + i * 0.045, { type: 'triangle', freq: f, decay: 0.22, gain: 0.12 }));
+      return 0.45;
+    },
+  },
   finish: {
     throttle: 0.5, priority: true,
     play(e, t) {

@@ -388,9 +388,19 @@ export class Camera {
   }
 
   // Keep tracking the pack underneath the shot so the return has no jump.
-  closeUp(victim, killer, contact, k, speaker = null, pan = 0) {
+  closeUp(victim, killer, contact, k, speaker = null, pan = 0, extras = null) {
     const cam = Object.create(this);
-    cam.zoom = this.zoom + ((contact.zoom ?? 3.8) - this.zoom) * k;
+    const all = extras && extras.length ? extras : [victim, killer].filter(Boolean);
+    let targetZoom = contact.zoom ?? 3.8;
+    // For multi-subject shots, back off zoom if live subjects are wider than planned.
+    if (all.length > 1) {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const c of all) { x0 = Math.min(x0, c.x); x1 = Math.max(x1, c.x); y0 = Math.min(y0, c.y); y1 = Math.max(y1, c.y); }
+      const zx = (FRAME.w - 2 * FOLLOW.shotPad) / Math.max(24, x1 - x0 + 28);
+      const zy = (FRAME.h * 0.62 - 2 * FOLLOW.shotPad) / Math.max(24, y1 - y0 + 28);
+      targetZoom = Math.max(1.4, Math.min(targetZoom, zx, zy));
+    }
+    cam.zoom = this.zoom + (targetZoom - this.zoom) * k;
     const threat = killer || contact;
     // The spot slides across the screen at an even pace while the zoom grows,
     // instead of hanging back and rushing in at the end.
@@ -398,14 +408,14 @@ export class Camera {
       target - (centre * k + (target - origin) * this.zoom * (1 - k)) / cam.zoom;
     // Where the spot lands on screen, fixed for the whole shot. A fresh camera
     // (the witness check) keeps the usual spot.
-    let sx = VIEW_W * 0.48, sy = VIEW_H * 0.55;
+    let sx = VIEW_W * 0.48, sy = contact.kind === 'parry' ? VIEW_H * 0.57 : VIEW_H * 0.55;
     if (this.follow) {
       if (this.shotFrom?.moment !== contact) {
-        // Not so far off-centre that the racer or its killer ends up cut by the frame edge.
-        const z1 = contact.zoom ?? 3.8, pad = FOLLOW.shotPad;
+        // Not so far off-centre that any framed racer or killer ends up cut by the frame edge.
+        const z1 = targetZoom, pad = FOLLOW.shotPad;
         const roam = (axis, at, r, lo, hi) => {
           let a = at - r, b = at + r;
-          for (const c of [victim, killer]) {
+          for (const c of all) {
             if (!c) continue;
             const o = (c[axis] - contact[axis]) * z1;
             a = Math.max(a, lo + pad - o); b = Math.min(b, hi - pad - o);
@@ -426,7 +436,18 @@ export class Camera {
     // speaker needs.
     const aim = (axis, margin) => {
       const band = (axis === 'x' ? VIEW_W * FOLLOW.shotHoldX : VIEW_H * FOLLOW.shotHoldY) / cam.zoom;
-      const d = victim[axis] * 0.6 + threat[axis] * 0.25 - contact[axis] * 0.85;
+      let focusPt;
+      if (extras && extras.length > 1) {
+        let lo = Infinity, hi = -Infinity;
+        for (const c of extras) { lo = Math.min(lo, c[axis]); hi = Math.max(hi, c[axis]); }
+        focusPt = (lo + hi) * 0.5;
+      } else if (contact.kind === 'parry') {
+        const dir = axis === 'x' ? (contact.dirX || 0) : (contact.dirY || 0);
+        focusPt = victim[axis] + dir * 7;
+      } else {
+        focusPt = victim[axis] * 0.6 + threat[axis] * 0.25 + contact[axis] * 0.15;
+      }
+      const d = focusPt - contact[axis];
       const target = contact[axis] + d - band * Math.tanh(d / band);
       if (!speaker) return target;
       const delta = speaker[axis] - target;

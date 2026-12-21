@@ -233,7 +233,7 @@ export const TESTS = [
         const pair = id !== other;
         const pools = pair ? PAIRS[id][other] : { ...LINES[id], ...PHEW[id] };
         const min = pair ? { blade: 2, taunt: 2, react: 1 }
-          : { danger: 16, blade: 12, taunt: 12, react: 12, close: 8, phew: 12, big: 6, dodge: 10 };
+          : { danger: 16, blade: 12, taunt: 12, react: 12, close: 8, phew: 12, big: 6, dodge: 10, ...(id === 'ivory' ? { parry: 10 } : {}) };
         for (const [pool, n] of Object.entries(min)) {
           if (pools[pool].length < n) return `${id}: ${pool} pool size`;
           for (const line of pools[pool]) {
@@ -272,32 +272,39 @@ export const TESTS = [
     return !!(short[0].reply && !short[1].reply && long[0].reply && long[1].reply) || '6 s cooldown';
   }],
   ['Last words: smooth tick clock', () => {
-    for (const moment of [{ reply: false }, { reply: true }, { kind: 'near' }]) {
+    for (const moment of [{ reply: false }, { reply: true }, { kind: 'near' }, { kind: 'parry' }]) {
       let speed = 1, extra = 0;
       for (const seconds of [...tickSeconds(moment), DT]) {
         if (Math.abs(DT / seconds - speed) > 0.1) return 'speed jump';
         speed = DT / seconds;
         extra += seconds - DT;
       }
-      const budget = moment.kind ? momentExtra(moment) : 5 / 3;
-      if (Math.abs(extra - budget) > 1e-8 || budget > 5 / 3) return `time budget: ${extra}`;
+      const budget = momentExtra(moment);
+      const limit = moment.kind === 'parry' ? 3.2 : 5 / 3 + 1e-6;
+      if (Math.abs(extra - budget) > 1e-8 || budget > limit) return `time budget: ${extra}`;
     }
     return true;
   }],
-  ['Last words: skip clusters, cap at two, stop at first win only in First wins', () => {
+  ['Last words: group clusters give every victim a line, every death gets a shot, stop at first win only in First wins', () => {
     const game = new Game({ getContext: () => null }, new EventBus());
     const gen = generateLevel('LW11', resolveRaceConfig('short', { purple: 'alive' }));
     game.loadGenerated(gen);
-    const ids = () => game.moments.filter((m) => m.kind !== 'near').map((m) => m.id).join(',');
-    if (ids() !== 'yellow,red') return 'second death four ticks later got a bubble';
-    const death = (actor, tick) => ({ type: 'dangerDeath', actor, tick });
+    const deathMoments = () => game.moments.filter((m) => m.kind === 'death' || m.kind === 'group');
+    const allVictims = () => deathMoments().flatMap((m) => m.victims.map((v) => v.id)).join(',');
+    // LW11 has two deaths 4 ticks apart: both merge into one group shot with a line each, plus red's later death.
+    if (deathMoments().length !== 2 || deathMoments()[0].kind !== 'group' || allVictims() !== 'yellow,green,red') {
+      return `LW11 deaths: ${deathMoments().map((m) => `${m.kind}:${m.victims.map((v) => v.id).join('+')}`).join(',')}`;
+    }
+    if (!deathMoments()[0].victims.every((v) => v.text && v.text.length > 0)) return 'missing victim line in cluster';
+    const death = (actor, tick) => ({ type: 'dangerDeath', actor, tick, x: 200, y: 300 });
     const log = [death('red', 300), { type: 'finish', tick: 500, place: 1 }, death('green', 540), death('blue', 545)];
     const result = { ...gen.result, log, endTick: 572 };
     game.loadGenerated({ ...gen, result });
-    if (ids() !== 'red') return 'wind-down got a bubble';
+    if (allVictims() !== 'red') return 'wind-down got a bubble';
     const level = { ...gen.level, config: { ...gen.level.config, raceMode: 'survivors' } };
-    game.loadGenerated({ level, result: { ...result, endTick: 800, log: [...log, death('yellow', 750)] } });
-    return ids() === 'red,green' || 'survivors or cap wrong';
+    game.loadGenerated({ level, result: { ...result, endTick: 900, log: [...log, death('yellow', 750)] } });
+    return (deathMoments().length === 3 && deathMoments()[1].kind === 'group' && allVictims() === 'red,green,blue,yellow') ||
+      `survivors wrong: ${allVictims()}`;
   }],
   ['Last words: same race, readable bubbles and babble at 30, 59.94 and 144 fps', () => {
     const game = new Game({ getContext: () => null }, new EventBus());
@@ -313,18 +320,18 @@ export const TESTS = [
       game.restart();
       voices.length = 0;
       const seen = new Map();
-      for (let f = 0; !game.sim.ended && f < fps * 40; f++) {
+      for (let f = 0; !game.sim.ended && f < fps * 45; f++) {
         game.update(1 / fps);
         const { pres, camera } = game.frameArgs();
         const lw = pres.lastWords;
         if (game.moment && pres.callouts.length) return 'stacked callout';
         if (!lw) continue;
-        const key = `${game.moment.tick}/${lw.kind}`;
+        const key = `${game.moment.tick}/${lw.kind}/${lw.id}`;
         if (!seen.has(key)) {
           if (!lw.alive || lw.shown >= lw.text.length) return 'missing type-in';
           const open = game.goT - lw.age;
           if (lw.kind === 'reply') {
-            const last = seen.get(`${game.moment.tick}/last`);
+            const last = seen.get(`${game.moment.tick}/last/${game.moment.id}`);
             if (!last?.dead || Math.abs(open - last.close - 0.12) > 1e-6 || lw.dur > 1.2) return 'reply timing';
           }
           seen.set(key, { open, close: open + lw.dur, id: lw.id, kind: lw.kind });
@@ -347,13 +354,14 @@ export const TESTS = [
       const budget = game.moments.reduce((sum, m) => sum + momentExtra(m), 0);
       if (extra < budget - 1 / 3 || extra > budget + 2 / fps) return `extra time ${extra}`;
       const speakers = [...seen.values()];
-      // Yellow's surge escape still gets its slow-motion shot, silent: four bubbles is the cap.
-      if (game.moments.map((m) => m.kind ?? m.id).join(',') !== 'green,red,near') return 'missing close call';
-      const expected = talk === 'full' ? 'green,blue,red,blue' : 'green,red';
+      const kinds = game.moments.map((m) => `${m.kind}:${m.id}`).join(',');
+      if (kinds !== 'death:green,death:red,near:yellow') return `moments: ${kinds}`;
+      // In full mode yellow's close call also speaks (no 4-bubble cap); last-only drops replies and close-call quips.
+      const expected = talk === 'full' ? 'green,blue,red,blue,yellow' : 'green,red';
       if (speakers.map((s) => s.id).join(',') !== expected || voices.filter((v) => !v.syllable).length !== seen.size) return 'missing speech';
       for (const s of speakers) {
-        if (s.kind === 'reply') {
-          if (s.dead || !s.full) return 'lost reply';
+        if (s.kind === 'reply' || s.kind === 'near') {
+          if (s.dead || !s.full) return 'lost reply or near';
           continue;
         }
         const victim = gen.result.contestants.find((c) => c.id === s.id);
@@ -366,6 +374,99 @@ export const TESTS = [
       const key = JSON.stringify([opens, game.moments, voices]);
       reference ??= key;
       if (key !== reference) return `schedule changed at ${fps}`;
+    }
+    return true;
+  }],
+  ['Last words: cluster death frames every victim and shows every line without changing the race', () => {
+    for (const [seed, racers] of [['RE508M', 4], ['WZ6YB5', 8]]) {
+      const game = new Game({ getContext: () => null }, new EventBus());
+      const gen = game.generate(seed, resolveRaceConfig('medium', { purple: 'hunter', racers }));
+      const group = game.moments.find((m) => m.kind === 'group');
+      if (!group || group.victims.length < 2) return `${seed}: expected a group moment`;
+      game.restart();
+      const spoken = new Map();
+      let maxSimultaneous = 0;
+      for (let f = 0; !game.sim.ended && f < 60 * 90; f++) {
+        game.update(1 / 60);
+        if (game.moment !== group) continue;
+        const { pres, camera } = game.frameArgs();
+        const list = pres.lastWordsList || [];
+        maxSimultaneous = Math.max(maxSimultaneous, list.length);
+        for (const lw of list) {
+          const entry = spoken.get(lw.id) || { text: lw.text, full: false, visible: true };
+          if (lw.shown === lw.text.length) entry.full = true;
+          if (!camera.visible(game.subject(lw.id), 4)) entry.visible = false;
+          spoken.set(lw.id, entry);
+        }
+      }
+      if (JSON.stringify(game.sim.result()) !== JSON.stringify(gen.result)) return `${seed}: race changed`;
+      for (const v of group.victims) {
+        const s = spoken.get(v.id);
+        if (!s || !s.full || !s.visible) return `${seed}: victim ${v.id} missing/unseen (${JSON.stringify(s)})`;
+      }
+      if (maxSimultaneous < 2) return `${seed}: cluster bubbles never overlapped in group shot`;
+    }
+    return true;
+  }],
+  ['Last words: synthetic parry triggers Ivory slap moment without changing the race', () => {
+    const game = new Game({ getContext: () => null }, new EventBus());
+    const cfg = resolveRaceConfig('medium', { purple: 'hunter', racers: 8 });
+    const gen = generateLevel('NBDN3G', cfg);
+    const ivoryDeath = gen.result.log.find((e) => e.type === 'dangerDeath' && e.actor === 'ivory');
+    if (!ivoryDeath) return 'fixture missing ivory strike';
+    // Inject a synthetic parry right before Ivory's death (keeping the real race simulation untouched).
+    const parryTick = ivoryDeath.tick - 120;
+    const parryEntry = { type: 'parry', tick: parryTick, actor: 'ivory', attack: ivoryDeath.attack || 'lunge', x: ivoryDeath.x, y: ivoryDeath.y };
+    const result = { ...gen.result, log: [...gen.result.log, parryEntry].sort((a, b) => a.tick - b.tick) };
+    game.loadGenerated({ ...gen, result });
+    const pm = game.moments.find((m) => m.kind === 'parry');
+    if (!pm || pm.id !== 'ivory' || !LINES.ivory.parry.includes(pm.text)) return 'missing parry moment or line';
+    const parrySounds = [];
+    bindSoundEvents(game.bus, (name) => { if (name === 'parry') parrySounds.push(name); });
+    game.restart();
+    let sawStamp = false, sawFullLine = false, maxZoom = 0;
+    for (let f = 0; !game.sim.ended && f < 60 * 90; f++) {
+      game.update(1 / 60);
+      const { pres, camera } = game.frameArgs();
+      if (pres.parry) {
+        maxZoom = Math.max(maxZoom, camera.zoom);
+        if (pres.parry.hit >= 0.02 && pres.parry.stamp === 'SLAP!') sawStamp = true;
+      }
+      if (pres.lastWords?.kind === 'parry' && pres.lastWords.shown === pres.lastWords.text.length) sawFullLine = true;
+    }
+    if (JSON.stringify(game.sim.result()) !== JSON.stringify(gen.result)) return 'parry changed race result';
+    if (!sawStamp || !sawFullLine || maxZoom < 4.0 || parrySounds.length !== 1) {
+      return `parry playback: stamp=${sawStamp} line=${sawFullLine} zoom=${maxZoom.toFixed(2)} sounds=${parrySounds.length}`;
+    }
+    return true;
+  }],
+  ['Last words: every death gets a shot and extra time stays within budget over 50 medium/hunter seeds', () => {
+    for (const racers of [4, 8]) {
+      const cfg = resolveRaceConfig('medium', { purple: 'hunter', racers });
+      const extras = [];
+      for (let i = 0; i < 50; i++) {
+        const { level, result } = generateLevel(seedFromIndex('MEAS', i), cfg);
+        const moments = planLastWords(result, cfg.raceMode, level);
+        // Every moment non-overlapping and smooth.
+        for (let j = 0; j < moments.length; j++) {
+          const m = moments[j];
+          if (j && moments[j - 1].end > m.start) return `${racers}r seed ${i}: overlapping moments`;
+          let spd = 1;
+          for (const sec of [...tickSeconds(m), DT]) {
+            if (Math.abs(DT / sec - spd) > 0.105) return `${racers}r seed ${i}: speed jump`;
+            spd = DT / sec;
+          }
+        }
+        // Every pre-win death (clear of the finish guard) is covered by a death or group shot.
+        const win = result.log.find((e) => e.type === 'finish');
+        const deaths = result.log.filter((e) => (e.type === 'kill' || e.type === 'dangerDeath') && (!win || e.tick < win.tick - 18));
+        const covered = moments.filter((m) => m.kind === 'death' || m.kind === 'group').reduce((n, m) => n + m.victims.length, 0);
+        if (covered !== deaths.length) return `${racers}r seed ${i}: ${covered}/${deaths.length} deaths covered`;
+        extras.push(moments.reduce((s, m) => s + momentExtra(m), 0));
+      }
+      extras.sort((a, b) => a - b);
+      const p95 = extras[Math.floor(0.95 * extras.length)];
+      if (p95 > 12) return `${racers}r p95 extra time ${p95.toFixed(2)}s > 12s`;
     }
     return true;
   }],
@@ -429,30 +530,41 @@ export const TESTS = [
     }
     return total > runs.length / 2 || `only ${total} close calls`;
   }],
-  ['Close calls: one slow-motion shot between deaths, rarest first, quip from the right pool', () => {
+  ['Close calls: every real close call gets a shot, quip from the right pool, non-overlapping', () => {
     const phew = (id, pool, by) => PHEW[id][pool].map((s) => formatLine(PERSONAS[id], s, by));
     const plan = (seed, purple, raceMode = 'first') => {
       const { level, result } = generateLevel(seed, resolveRaceConfig('short', { purple, raceMode }));
-      return { result, moments: planLastWords(result, raceMode, level) };
+      return { result, calls: findCloseCalls(result, level), moments: planLastWords(result, raceMode, level) };
     };
-    // CC78: the Jaws (rare) wins over an earlier lunge and a blade dodge.
-    const jaws = plan('CC78', 'hunter').moments.find((m) => m.kind === 'near');
-    if (jaws?.id !== 'blue' || jaws.attack !== 'jaws' || !phew('blue', 'big').includes(jaws.text)) return 'CC78 jaws shot';
-    const blade = plan('CC26', 'hunter').moments.find((m) => m.kind === 'near');
-    if (blade?.id !== 'green' || blade.by !== 'red' || !phew('green', 'dodge', 'red').includes(blade.text)) return 'CC26 blade shot';
+    // CC78: all three real close calls (lunge, blade, jaws) get shots with lines from the right pools.
+    const cc78 = plan('CC78', 'hunter').moments.filter((m) => m.kind === 'near');
+    const jaws = cc78.find((m) => m.attack === 'jaws');
+    const blade78 = cc78.find((m) => m.attack === 'blade');
+    const lunge78 = cc78.find((m) => m.attack === 'lunge');
+    if (cc78.length !== 3 || jaws?.id !== 'blue' || !phew('blue', 'big').includes(jaws.text)) return 'CC78 jaws shot';
+    if (blade78?.id !== 'green' || !phew('green', 'dodge', 'red').includes(blade78.text)) return 'CC78 blade shot';
+    if (lunge78?.id !== 'yellow' || !phew('yellow', 'phew').includes(lunge78.text)) return 'CC78 lunge shot';
+    // CC26: two simultaneous blade dodges merge into one near shot, lunge attaches to the simultaneous death.
+    const cc26 = plan('CC26', 'hunter').moments;
+    const blade26 = cc26.find((m) => m.kind === 'near');
+    if (blade26?.id !== 'green' || blade26.by !== 'red' || !phew('green', 'dodge', 'red').includes(blade26.text) ||
+        blade26.escapers.length !== 2) return 'CC26 blade shot';
     let shots = 0;
     for (let i = 0; i < 30; i++) {
       for (const [purple, mode] of [['hunter', 'first'], ['alive', 'survivors']]) {
-        const { result, moments } = plan(`NEAR${i}`, purple, mode);
+        const { result, calls, moments } = plan(`NEAR${i}`, purple, mode);
+        const win = result.log.find((e) => e.type === 'finish');
+        if (moments.some((m, j) => j && moments[j - 1].end > m.start)) return `NEAR${i}: overlapping moments`;
         const near = moments.filter((m) => m.kind === 'near');
-        if (near.length > 1) return 'two close-call shots';
-        const bubbles = moments.reduce((n, m) => n + !!m.text + !!m.reply, 0);
-        if (bubbles > 4 || moments.some((m, j) => j && moments[j - 1].start > m.start)) return `NEAR${i}: cap or order`;
-        if (!near.length) continue;
-        shots++;
-        const [n] = near, win = result.log.find((e) => e.type === 'finish');
-        if (moments.some((m) => m !== n && n.end + SIM_HZ / 2 > m.start && n.start < m.end + SIM_HZ / 2)) return `NEAR${i}: crowded`;
-        if (mode === 'first' && win && n.end >= win.tick) return `NEAR${i}: after the win`;
+        shots += near.length;
+        for (const n of near) {
+          if (mode === 'first' && win && n.end > win.tick) return `NEAR${i}: after the win`;
+        }
+        // Every eligible close call (not near a finish) must be covered by a near shot or attached escaper.
+        const eligible = calls.filter((c) => (!win || mode !== 'first' ? (!win || Math.abs(c.tick - win.tick) >= 18) : c.tick < win.tick - 18) &&
+          !result.log.some((f) => f.type === 'finish' && f.actor === c.id && f.tick <= c.tick + 30));
+        const covered = moments.reduce((n, m) => n + (m.escapers?.length || 0), 0);
+        if (covered !== eligible.length) return `NEAR${i}: ${covered}/${eligible.length} close calls covered`;
       }
     }
     return shots >= 20 || `only ${shots} close-call shots`;

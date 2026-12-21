@@ -23,6 +23,7 @@ export function bindSoundEvents(bus, play) {
     bus.on('danger:surge', () => play('surge', {}, 'surge')),
     bus.on('danger:nearMiss', () => play('nearMiss', {}, 'nearMiss')),
     bus.on('danger:closeCall', (e) => play('closeCall', { pitch: p(e.id) }, 'closeCall')),
+    bus.on('danger:parry', () => play('parry', {}, 'parry')),
     bus.on('contestant:finish', (e) => play(e.place === 1 ? 'finish' : 'place', {}, e.place === 1 ? 'finish' : 'place')),
     bus.on('race:countdown', (e) => play(e.step === 3 ? 'go' : 'count', {}, e.step === 3 ? 'go' : 'count')),
     bus.on('race:intro', () => play('intro', {}, 'intro')),

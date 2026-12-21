@@ -642,6 +642,22 @@ export const LINES = {
       'How teasingly close.',
       'Dignity over first place.',
     ],
+    parry: [
+      'Back off, you ghastly goo.',
+      'Not on my watch, purple.',
+      'Know your place, puddle.',
+      'A firm cuff sorts it out.',
+      'Good heavens, do sit down.',
+      'Manners, you purple brute!',
+      'One does not touch tweed.',
+      'Off with you, foul tide!',
+      'I still have my backhand.',
+      'Begone! Shoo! Honestly.',
+      'Simply dreadful form.',
+      'Tea first. Purple never.',
+      'Right on the chin! Bravo!',
+      'A brisk slap does wonders.',
+    ],
   },
 };
 

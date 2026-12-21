@@ -183,7 +183,8 @@ export async function exportVideo(game, audio, opts = {}) {
   try {
     game.resetRace();
     game.play();
-    const maxSeconds = game.level.params.timeout + 15 + tailSeconds;
+    const speechExtra = game.moments.reduce((sum, m) => sum + momentExtra(m), 0);
+    const maxSeconds = game.level.params.timeout + speechExtra + 15 + tailSeconds;
     const maxFrames = Math.ceil(fps * maxSeconds);
     const tailFrames = Math.round(tailSeconds * fps);
     while (frameIdx < maxFrames) {

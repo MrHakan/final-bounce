@@ -195,7 +195,7 @@ export class Renderer {
     ctx.setTransform(z, 0, 0, z, (-cam.x * cam.zoom + cam.shakeX) * S, (-cam.y * cam.zoom + cam.shakeY) * S);
     const a = frame.alpha ?? 1;
     const m = 8 + cam.shakeAmp * 2;   // margin (world px) so shake never exposes an edge
-    this.drawScene(sim, view, a, { x0: cam.x - m, y0: cam.y - m, x1: cam.x + VIEW_W / cam.zoom + m, y1: cam.y + VIEW_H / cam.zoom + m }, frame.updateTrails !== false, frame.clock || 0, true);
+    this.drawScene(sim, view, a, { x0: cam.x - m, y0: cam.y - m, x1: cam.x + VIEW_W / cam.zoom + m, y1: cam.y + VIEW_H / cam.zoom + m }, frame.updateTrails !== false, frame.clock || 0, true, frame.pres?.parry || null);
     if (frame.particles && view.particles) frame.particles.draw(ctx);
     if (view.debug && sim) this.drawDebugWorld(sim, a);
 
@@ -208,12 +208,13 @@ export class Renderer {
   // transform; `vis` is the visible window in world px: only shapes and purple
   // tiles inside it are drawn.
   // `main` is false for the inset camera: it shows the eyes but never moves them.
-  drawScene(sim, view, a, vis, updateTrails, clock, main = false) {
+  drawScene(sim, view, a, vis, updateTrails, clock, main = false, parry = null) {
     const { ctx } = this;
     const level = this.level;
     this.drawFloor(vis);
     if (sim) {
       this.drawDanger(sim, vis, main);
+      if (main && parry) this.drawParryRecoil(sim, parry);
       if (view.trails) this.drawTrails(sim, a, updateTrails);
     }
     this.drawWalls(vis);
@@ -222,6 +223,226 @@ export class Renderer {
       this.drawBarriers(sim);
       this.drawWeaponPickup(sim, clock);
       this.drawContestants(sim, a, view);
+      if (main && parry) this.drawParrySlap(parry);
+    }
+  }
+
+  // Stepped 4 px purple recoil dent and flying purple chunks when Ivory slaps the flood.
+  drawParryRecoil(sim, parry) {
+    const dt = parry.hit;
+    if (dt < 0 || dt > 1.25) return;
+    const { ctx } = this;
+    const f = this.level.field, dz = sim.danger;
+    const ix = parry.worldX, iy = parry.worldY;
+    const dx = parry.dirX, dy = parry.dirY;
+    const cx = ix + dx * 6, cy = iy + dy * 6;
+    const pushR = dt < 0.16
+      ? 26 * ease(dt / 0.16)
+      : 26 * (1 - ease(clamp01((dt - 0.3) / 0.9)));
+    if (pushR > 1) {
+      const lim = Math.ceil((pushR + 8) / TILE);
+      const tx0 = Math.max(0, Math.floor(cx / TILE) - lim);
+      const tx1 = Math.min(f.cols - 1, Math.floor(cx / TILE) + lim);
+      const ty0 = Math.max(0, Math.floor(cy / TILE) - lim);
+      const ty1 = Math.min(f.rows - 1, Math.floor(cy / TILE) + lim);
+      const cleared = [], rim = [];
+      for (let ty = ty0; ty <= ty1; ty++) {
+        for (let tx = tx0; tx <= tx1; tx++) {
+          const i = ty * f.cols + tx;
+          if (!f.floor[i]) continue;
+          const wx = tx * TILE + TILE * 0.5, wy = ty * TILE + TILE * 0.5;
+          if ((wx - ix) * dx + (wy - iy) * dy < -2) continue;
+          const inPurple = f.danger[i] <= dz.dist + 6 || (dz.arrival && dz.arrival.has(i));
+          if (!inPurple) continue;
+          const d = Math.hypot(wx - cx, wy - cy);
+          if (d <= pushR) cleared.push(tx * TILE, ty * TILE);
+          else if (d <= pushR + TILE + 2) rim.push(tx * TILE, ty * TILE);
+        }
+      }
+      if (cleared.length) {
+        ctx.fillStyle = PALETTE.floor;
+        ctx.beginPath();
+        for (let k = 0; k < cleared.length; k += 2) ctx.rect(cleared[k], cleared[k + 1], TILE, TILE);
+        ctx.fill();
+      }
+      if (rim.length) {
+        ctx.fillStyle = dt < 0.22 ? PALETTE.purpleCrest : PALETTE.purpleEdge;
+        ctx.beginPath();
+        for (let k = 0; k < rim.length; k += 2) ctx.rect(rim[k], rim[k + 1], TILE, TILE);
+        ctx.fill();
+      }
+    }
+    // Chunky 4 px purple splat squares knocked backward by the slap.
+    if (dt < 0.6) {
+      const k = ease(dt / 0.6);
+      const baseAng = Math.atan2(dy, dx);
+      for (let p = 0; p < 7; p++) {
+        const spread = ((p - 3) / 3) * 0.85 + Math.sin(p * 3.1) * 0.12;
+        const dist = 10 + (18 + (p % 3) * 7) * k;
+        const sx = Math.round((ix + Math.cos(baseAng + spread) * dist) / 2) * 2;
+        const sy = Math.round((iy + Math.sin(baseAng + spread) * dist) / 2) * 2;
+        const sz = p % 2 ? 4 : 3;
+        ctx.fillStyle = PALETTE.ink;
+        ctx.fillRect(sx - 1, sy - 1, sz + 2, sz + 2);
+        ctx.fillStyle = p % 3 === 0 ? PALETTE.purpleCrest : PALETTE.purpleEdge;
+        ctx.fillRect(sx, sy, sz, sz);
+      }
+    }
+    // Three crisp comic shock ticks snapping off the recoiling purple edge.
+    if (dt < 0.34) {
+      const k = ease(dt / 0.34);
+      const baseAng = Math.atan2(dy, dx);
+      ctx.strokeStyle = PALETTE.ink; ctx.lineWidth = 2.6; ctx.lineCap = 'square';
+      const drawTicks = () => {
+        ctx.beginPath();
+        for (const off of [-0.55, 0, 0.55]) {
+          const a0 = baseAng + off;
+          const r0 = 14 + 12 * k, r1 = r0 + 5 + 3 * (1 - k);
+          ctx.moveTo(ix + Math.cos(a0) * r0, iy + Math.sin(a0) * r0);
+          ctx.lineTo(ix + Math.cos(a0) * r1, iy + Math.sin(a0) * r1);
+        }
+        ctx.stroke();
+      };
+      drawTicks();
+      ctx.strokeStyle = PALETTE.purpleCrest; ctx.lineWidth = 1.4;
+      drawTicks();
+    }
+  }
+
+  // Ivory's aristocratic white-gloved slap swipe and flat-colour impact flash.
+  drawParrySlap(parry) {
+    const dt = parry.hit;
+    if (dt < -0.34 || dt > 0.78) return;
+    const { ctx } = this;
+    const ix = parry.worldX, iy = parry.worldY;
+    const dx = parry.dirX, dy = parry.dirY;
+    const baseAng = Math.atan2(dy, dx);
+
+    // 1. Flat-colour sweeping motion arc right behind the gloved slap.
+    if (dt >= -0.02 && dt <= 0.24) {
+      const k = clamp01((dt + 0.02) / 0.2);
+      const fade = dt > 0.14 ? 1 - (dt - 0.14) / 0.1 : 1;
+      const aStart = baseAng - 2.1 + 1.55 * ease(clamp01((dt - 0.05) / 0.17));
+      const aEnd = baseAng - 2.1 + 3.05 * ease(k);
+      if (aEnd > aStart + 0.08 && fade > 0.05) {
+        const band = (rIn, rOut, fill) => {
+          ctx.fillStyle = fill;
+          ctx.beginPath();
+          ctx.arc(ix, iy, rOut, aStart, aEnd);
+          ctx.arc(ix, iy, rIn, aEnd, aStart, true);
+          ctx.closePath();
+          ctx.fill();
+        };
+        band(8.5, 19.5, PALETTE.ink);
+        band(9.6, 18.4, '#dfdbce');
+        band(11.4, 17.6, '#ffca54');
+        band(14.2, 17.2, '#fffdf6');
+      }
+    }
+
+    // 2. White-gloved gentleman hand: wind-up -> whip slap -> follow-through.
+    if (dt >= -0.32 && dt <= 0.72) {
+      let sweepAng, reach, gScale = 1;
+      if (dt < 0) {
+        const u = ease(clamp01((dt + 0.32) / 0.32));
+        sweepAng = baseAng - 1.55 - 0.6 * u;
+        reach = 10.5 + 3.5 * u;
+        gScale = 0.78 + 0.28 * u;
+      } else if (dt < 0.16) {
+        const u = ease(dt / 0.16);
+        sweepAng = baseAng - 2.15 + 3.1 * u;
+        reach = 11.5 + 5.5 * Math.sin(u * Math.PI);
+        gScale = 1.05 + 0.28 * Math.sin(u * Math.PI);
+      } else {
+        const u = clamp01((dt - 0.16) / 0.56);
+        const tuck = ease(clamp01((u - 0.45) / 0.55));
+        sweepAng = baseAng + 0.95 - 0.25 * tuck;
+        reach = 12 * (1 - 0.55 * tuck);
+        gScale = 1.05 * (1 - 0.85 * tuck);
+      }
+      if (gScale > 0.12) {
+        const gx = ix + Math.cos(sweepAng) * reach;
+        const gy = iy + Math.sin(sweepAng) * reach;
+        ctx.save();
+        ctx.translate(gx, gy);
+        ctx.rotate(sweepAng);
+        ctx.scale(gScale, gScale);
+        // Short tweed arm connecting back toward Ivory.
+        ctx.fillStyle = PALETTE.ink;
+        ctx.fillRect(-5.6, -2.5, 4.4, 5);
+        ctx.fillStyle = '#dfdbce';
+        ctx.fillRect(-4.8, -1.6, 3.6, 3.2);
+        // Cuff with gold cufflink.
+        ctx.fillStyle = '#736e65';
+        ctx.fillRect(-4.2, -2.2, 2.2, 4.4);
+        ctx.fillStyle = '#ffca54';
+        ctx.fillRect(-3.6, -0.7, 1.4, 1.4);
+        // Crisp white aristocratic glove (flat polygon + ink outline).
+        ctx.fillStyle = '#fffdf6';
+        ctx.strokeStyle = PALETTE.ink;
+        ctx.lineWidth = 1.25;
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-2, -3.2);
+        ctx.lineTo(3.8, -3.6);
+        ctx.lineTo(5.6, -2.2);
+        ctx.lineTo(5.8, 2.2);
+        ctx.lineTo(3.6, 3.6);
+        ctx.lineTo(-0.5, 3.8);
+        ctx.lineTo(-1.2, 5.1); // thumb
+        ctx.lineTo(-2.6, 3.5);
+        ctx.lineTo(-2, -3.2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        // Three gentleman glove stitch ticks on the back of the hand.
+        ctx.fillStyle = '#736e65';
+        ctx.fillRect(0.2, -1.8, 2.6, 0.7);
+        ctx.fillRect(0.2, -0.3, 2.8, 0.7);
+        ctx.fillRect(0.2, 1.2, 2.5, 0.7);
+        ctx.restore();
+      }
+    }
+
+    // 3. Flat-colour comic impact starburst + stepped ring at the slap contact point.
+    if (dt >= 0 && dt <= 0.36) {
+      const hx = ix + dx * 12, hy = iy + dy * 12;
+      if (dt <= 0.16) {
+        const k = dt < 0.06 ? 0.45 + 0.8 * ease(dt / 0.06) : 1.25 - 0.55 * ease((dt - 0.06) / 0.1);
+        const drawStar = (rOut, rIn, fill) => {
+          ctx.fillStyle = fill;
+          ctx.beginPath();
+          const pts = 10;
+          for (let i = 0; i < pts * 2; i++) {
+            const a = (i * Math.PI) / pts + 0.18;
+            const r = (i % 2 === 0 ? rOut : rIn) * k * (i % 4 === 0 ? 1.15 : 0.92);
+            const x = hx + Math.cos(a) * r, y = hy + Math.sin(a) * r;
+            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          }
+          ctx.closePath();
+          ctx.fill();
+        };
+        drawStar(16.5, 7.2, PALETTE.ink);
+        drawStar(14.5, 5.8, '#ffca54');
+        drawStar(9.5, 3.6, '#fffdf6');
+      }
+      if (dt >= 0.03 && dt <= 0.34) {
+        const u = ease((dt - 0.03) / 0.31);
+        const r = 6 + 18 * u;
+        const drawOct = (rad, width, color) => {
+          ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineJoin = 'miter';
+          ctx.beginPath();
+          for (let i = 0; i < 8; i++) {
+            const a = (i * Math.PI) / 4 + Math.PI / 8;
+            const x = hx + Math.cos(a) * rad, y = hy + Math.sin(a) * rad;
+            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          }
+          ctx.closePath(); ctx.stroke();
+        };
+        const w = Math.max(0.8, 2.6 * (1 - u));
+        drawOct(r, w + 1.8, PALETTE.ink);
+        drawOct(r, w, dt < 0.16 ? '#fffdf6' : '#ffca54');
+      }
     }
   }
 
@@ -1977,7 +2198,7 @@ export class Renderer {
         color: isStrike ? PALETTE.wall : PALETTE.text,
       });
 
-      if (dz.spec && view.textOverlays) {
+      if (dz.spec && view.textOverlays && !pres?.parry && !(pres?.closeCall && !pres.closeCall.bracketsOnly)) {
         const { name } = dz.spec;
         this.richText([[`PURPLE: ${name.toUpperCase()}  `, PALETTE.text], [tier.toUpperCase(), tierColor]],
           x, 130, { size: 21 });
@@ -2104,42 +2325,233 @@ export class Renderer {
         ctx.globalAlpha = 1;
       });
     }
+    if (pres.parry) this.drawParryScreen(pres.parry);
     if (pres.closeCall) this.drawCloseCall(pres.closeCall);
-    if (pres.lastWords) this.drawLastWords(pres.lastWords);
+    const avoidRects = [];
+    if (pres.parry && pres.parry.hit >= -0.02 && pres.parry.hit < pres.parry.stampDur) {
+      avoidRects.push({ x0: 44, y0: 126, x1: VIEW_W - 44, y1: 258 });
+    }
+    if (pres.closeCall && !pres.closeCall.bracketsOnly && pres.closeCall.age >= 0 && pres.closeCall.age < pres.closeCall.dur) {
+      avoidRects.push({ x0: 64, y0: 138, x1: VIEW_W - 64, y1: 224 });
+    }
+    if (pres.lastWordsList?.length) this.drawLastWordsList(pres.lastWordsList, pres.shotSubjects, avoidRects, !!pres.parry);
+    else if (pres.lastWords) this.drawLastWords(pres.lastWords, avoidRects);
     if (pres.card) this.drawResult(pres.card, sim);
     if (pres.coverText) this.text(pres.coverText, cx, 170, { size: 40, align: 'center', outline: 5, spacing: 1.5 });
   }
 
-  // Close call: a stamp under the top safe line and lock-on brackets on the escaper.
+  // Ivory's parry screen-space choreography: flat hit-frame punch, comic speed-lines,
+  // smug monocle-glint face on Ivory, and giant tilted SLAP! starburst stamp.
+  drawParryScreen(p) {
+    const { ctx } = this;
+    const dt = p.hit;
+    const cx = VIEW_W / 2;
+
+    // 1. Flat hit-frame border flash right on impact (no glow or blur).
+    if (dt >= 0 && dt <= 0.13) {
+      const thick = dt < 0.05 ? 9 : Math.round(9 * (1 - (dt - 0.05) / 0.08));
+      if (thick >= 2) {
+        ctx.fillStyle = PALETTE.ink;
+        ctx.fillRect(0, 0, VIEW_W, thick + 3);
+        ctx.fillRect(0, VIEW_H - thick - 3, VIEW_W, thick + 3);
+        ctx.fillRect(0, 0, thick + 3, VIEW_H);
+        ctx.fillRect(VIEW_W - thick - 3, 0, thick + 3, VIEW_H);
+        ctx.fillStyle = dt < 0.045 ? '#fffdf6' : '#ffca54';
+        ctx.fillRect(0, 0, VIEW_W, thick);
+        ctx.fillRect(0, VIEW_H - thick, VIEW_W, thick);
+        ctx.fillRect(0, 0, thick, VIEW_H);
+        ctx.fillRect(VIEW_W - thick, 0, thick, VIEW_H);
+      }
+    }
+
+    // 2. Crisp flat border speed-lines radiating inward from viewport edges on impact.
+    if (dt >= 0 && dt <= 0.56) {
+      const k = dt < 0.07 ? ease(dt / 0.07) : 1 - ease((dt - 0.07) / 0.49);
+      const lenScale = 0.45 + 0.55 * k;
+      const spikes = [
+        [0, 180, 1, 0.12], [0, 310, 1, 0.04], [0, 520, 1, -0.06], [0, 690, 1, -0.14],
+        [VIEW_W, 190, -1, 0.12], [VIEW_W, 340, -1, 0.04], [VIEW_W, 540, -1, -0.06], [VIEW_W, 710, -1, -0.14],
+        [110, VIEW_H, 0.18, -1], [430, VIEW_H, -0.18, -1],
+      ];
+      for (let i = 0; i < spikes.length; i++) {
+        const [ox, oy, dx, dy] = spikes[i];
+        const l = (42 + (i % 3) * 14) * lenScale;
+        const w = (4.5 + (i % 2) * 2) * k;
+        if (w < 0.6) continue;
+        const nx = -dy, ny = dx;
+        ctx.fillStyle = PALETTE.ink;
+        ctx.beginPath();
+        ctx.moveTo(ox + nx * (w + 1.5), oy + ny * (w + 1.5));
+        ctx.lineTo(ox + dx * (l + 4), oy + dy * (l + 4));
+        ctx.lineTo(ox - nx * (w + 1.5), oy - ny * (w + 1.5));
+        ctx.closePath(); ctx.fill();
+        ctx.fillStyle = i % 2 === 0 ? '#ffca54' : '#fffdf6';
+        ctx.beginPath();
+        ctx.moveTo(ox + nx * w, oy + ny * w);
+        ctx.lineTo(ox + dx * l, oy + dy * l);
+        ctx.lineTo(ox - nx * w, oy - ny * w);
+        ctx.closePath(); ctx.fill();
+      }
+    }
+
+    // 3. Smug monocle-glinting face on Ivory's zoomed square throughout the shot.
+    if (p.focus > 0.35 && p.size >= 14) {
+      ctx.save();
+      ctx.globalAlpha = clamp01((p.focus - 0.35) / 0.25);
+      this.lwDrawParryFace(p);
+      ctx.restore();
+    }
+
+    // 4. Giant tilted SLAP! comic starburst stamp + subtitle.
+    if (dt >= 0.01 && dt < p.stampDur) {
+      const age = dt - 0.01;
+      const inT = clamp01(age / 0.11);
+      const outT = clamp01((p.stampDur - dt) / 0.22);
+      const k = inT < 1 ? 2.05 - 1.13 * ease(inT) : 0.92 + 0.08 * ease(clamp01((age - 0.11) / 0.09));
+      const sy = 186;
+      ctx.save();
+      ctx.globalAlpha = ease(outT) * ease(inT);
+      ctx.translate(cx, sy);
+      ctx.rotate(-0.065);
+      ctx.scale(k, k);
+
+      // Jagged 16-point flat comic starburst badge behind SLAP!
+      const traceBurst = (rx, ry, rIn, ox, oy) => {
+        ctx.beginPath();
+        const pts = 16;
+        for (let i = 0; i < pts * 2; i++) {
+          const a = (i * Math.PI) / pts;
+          const sp = i % 2 === 0 ? 1 + (i % 4 === 0 ? 0.1 : -0.04) : rIn;
+          const x = ox + Math.cos(a) * rx * sp;
+          const y = oy + Math.sin(a) * ry * sp;
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+      };
+      ctx.fillStyle = PALETTE.ink;
+      traceBurst(138, 52, 0.74, 4, 5); ctx.fill();
+      traceBurst(138, 52, 0.74, 0, 0); ctx.fill();
+      ctx.fillStyle = '#ffca54';
+      traceBurst(130, 46, 0.74, 0, 0); ctx.fill();
+      ctx.fillStyle = PALETTE.purple;
+      traceBurst(118, 39, 0.76, 0, 0); ctx.fill();
+      ctx.strokeStyle = '#fffdf6'; ctx.lineWidth = 2;
+      traceBurst(114, 36, 0.77, 0, 0); ctx.stroke();
+
+      // Bold SLAP! lettering (flat shadow + crisp gold/cream fill).
+      this.text(p.stamp, 2.5, 3.5, { size: 54, align: 'center', spacing: 3, outline: 6, color: PALETTE.ink });
+      this.text(p.stamp, 0, 0, { size: 54, align: 'center', spacing: 3, outline: 6, color: '#ffca54' });
+      this.text(p.stamp, -1, -1.5, { size: 54, align: 'center', spacing: 3, color: '#fffdf6' });
+      ctx.restore();
+
+      // Subtitle underneath the starburst.
+      ctx.globalAlpha = ease(outT) * clamp01((age - 0.08) / 0.1);
+      const rest = p.label.startsWith('PARRIED ') ? p.label.slice(8) : p.label;
+      this.richText([[p.name, '#fffdf6'], [' PARRIED ', '#ffca54'], [rest, '#ded7ef']], cx, 240, { size: 21, outline: 4 });
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // Ivory's triumphant parry expression: half-lidded smirk, proud handlebar moustache,
+  // and a sparkling flat 4-point diamond glint on his monocle.
+  lwDrawParryFace(p) {
+    const { ctx } = this;
+    const u = p.size / 36;
+    const ink = PALETTE.ink;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.scale(u, u);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Confident angled brow & half-lidded left eye.
+    ctx.strokeStyle = ink; ctx.lineWidth = 2.1;
+    ctx.beginPath(); ctx.moveTo(-10.5, -8.5); ctx.lineTo(-3, -6.5); ctx.stroke();
+    ctx.fillStyle = ink;
+    ctx.beginPath(); ctx.arc(-6.5, -3.5, 2.2, 0, Math.PI * 2); ctx.fill();
+
+    // Monocle on right eye with bright white rim glint.
+    ctx.fillStyle = '#fffdf6';
+    ctx.beginPath(); ctx.arc(6.5, -4, 4.8, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = ink;
+    ctx.beginPath(); ctx.arc(6.5, -3.8, 2.1, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = ink; ctx.lineWidth = 1.9;
+    ctx.beginPath(); ctx.arc(6.5, -4, 5.1, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = '#ffca54'; ctx.lineWidth = 1.1;
+    ctx.beginPath(); ctx.moveTo(11.4, -2.5); ctx.quadraticCurveTo(13.8, 4.5, 12.2, 11.5); ctx.stroke();
+
+    // Proud upturned handlebar moustache + cocky smirk.
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    ctx.moveTo(0, 3);
+    ctx.quadraticCurveTo(-5, 0.8, -12, 3.8);
+    ctx.quadraticCurveTo(-6.5, 8.2, 0, 5.5);
+    ctx.quadraticCurveTo(6.5, 8.2, 12, 3.8);
+    ctx.quadraticCurveTo(5, 0.8, 0, 3);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = ink; ctx.lineWidth = 1.7;
+    ctx.beginPath(); ctx.moveTo(-2, 8.2); ctx.quadraticCurveTo(3.5, 9.6, 7, 6.8); ctx.stroke();
+
+    // Flat 4-point monocle glint diamond (pulses on wind-up and impact).
+    const dt = p.hit;
+    const glint = (dt >= -0.26 && dt <= -0.02)
+      ? Math.sin(clamp01((dt + 0.26) / 0.24) * Math.PI)
+      : (dt >= 0 && dt <= 0.45) ? Math.sin(clamp01(dt / 0.45) * Math.PI) : 0;
+    if (glint > 0.1) {
+      const r = 6.5 * glint, w = 2.1 * glint;
+      const gx = 9.5, gy = -7.5;
+      const star = (s, fill) => {
+        ctx.fillStyle = fill;
+        ctx.beginPath();
+        ctx.moveTo(gx, gy - r * s); ctx.lineTo(gx + w * s, gy - w * s);
+        ctx.lineTo(gx + r * s, gy); ctx.lineTo(gx + w * s, gy + w * s);
+        ctx.lineTo(gx, gy + r * s); ctx.lineTo(gx - w * s, gy + w * s);
+        ctx.lineTo(gx - r * s, gy); ctx.lineTo(gx - w * s, gy - w * s);
+        ctx.closePath(); ctx.fill();
+      };
+      star(1.2, ink);
+      star(1.0, '#ffca54');
+      star(0.62, '#fffdf6');
+    }
+    ctx.restore();
+  }
+
+  // Close call: a stamp under the top safe line and lock-on brackets on the escaper(s).
   //   cc.label, cc.name, cc.color : 'DODGED THE LASH', the racer's name and colour
   //   cc.tier : tier of the escaped attack (TIER_COLOR); cc.age, cc.dur : seconds since the miss / on screen
-  //   cc.x, cc.y, cc.size : the racer on screen (logical px)
+  //   cc.x, cc.y, cc.size : the racer on screen (logical px); cc.targets : optional list for multi-escapers
   drawCloseCall(cc) {
     if (cc.age < 0 || cc.age >= cc.dur) return;
     const { ctx } = this;
     const cx = VIEW_W / 2, tint = TIER_COLOR[cc.tier] || TIER_COLOR.common;
     const inT = clamp01(cc.age / 0.1), alpha = clamp01((cc.dur - cc.age) / 0.2);
-    // Slams in from 1.5x, settles with a small bounce.
-    const k = inT < 1 ? 1.5 - 0.56 * ease(inT) : 0.94 + 0.06 * ease(clamp01((cc.age - 0.1) / 0.08));
-    ctx.save();
+    if (!cc.bracketsOnly) {
+      // Slams in from 1.5x, settles with a small bounce.
+      const k = inT < 1 ? 1.5 - 0.56 * ease(inT) : 0.94 + 0.06 * ease(clamp01((cc.age - 0.1) / 0.08));
+      ctx.save();
+      ctx.globalAlpha = alpha * ease(inT);
+      ctx.translate(cx, 172); ctx.scale(k, k); ctx.translate(-cx, -172);
+      this.text('CLOSE CALL!', cx, 172, { size: 42, align: 'center', outline: 5, spacing: 2, color: tint });
+      ctx.restore();
+      ctx.globalAlpha = alpha * clamp01((cc.age - 0.08) / 0.1);
+      this.richText([[cc.name, cc.color], [' ' + cc.label, PALETTE.text]], cx, 206, { size: 20, outline: 4 });
+    }
+    // Brackets close onto each escaper, flat 4 px arms with an ink edge.
+    const targets = cc.targets?.length ? cc.targets : [cc];
     ctx.globalAlpha = alpha * ease(inT);
-    ctx.translate(cx, 172); ctx.scale(k, k); ctx.translate(-cx, -172);
-    this.text('CLOSE CALL!', cx, 172, { size: 42, align: 'center', outline: 5, spacing: 2, color: tint });
-    ctx.restore();
-    ctx.globalAlpha = alpha * clamp01((cc.age - 0.08) / 0.1);
-    this.richText([[cc.name, cc.color], [' ' + cc.label, PALETTE.text]], cx, 206, { size: 20, outline: 4 });
-    // Brackets close onto the racer, flat 4 px arms with an ink edge.
-    const half = Math.round(cc.size / 2 + 5 + 14 * (1 - ease(clamp01(cc.age / 0.18))));
-    const arm = Math.max(8, Math.round(cc.size * 0.45));
-    const x0 = Math.round(cc.x), y0 = Math.round(cc.y);
-    ctx.globalAlpha = alpha * ease(inT);
-    for (const [fill, grow] of [[PALETTE.ink, 2], [tint, 0]]) {
-      ctx.fillStyle = fill;
-      for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
-        const ex = x0 + sx * half, ey = y0 + sy * half;
-        const left = sx < 0 ? ex - grow : ex - arm - grow, top = sy < 0 ? ey - grow : ey - 4 - grow;
-        ctx.fillRect(left, top, arm + 2 * grow, 4 + 2 * grow);
-        ctx.fillRect(sx < 0 ? ex - grow : ex - 4 - grow, sy < 0 ? ey - grow : ey - arm - grow, 4 + 2 * grow, arm + 2 * grow);
+    for (const tg of targets) {
+      const tTint = TIER_COLOR[tg.tier] || tint;
+      const half = Math.round(tg.size / 2 + 5 + 14 * (1 - ease(clamp01(cc.age / 0.18))));
+      const arm = Math.max(8, Math.round(tg.size * 0.45));
+      const x0 = Math.round(tg.x), y0 = Math.round(tg.y);
+      for (const [fill, grow] of [[PALETTE.ink, 2], [tTint, 0]]) {
+        ctx.fillStyle = fill;
+        for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+          const ex = x0 + sx * half, ey = y0 + sy * half;
+          const left = sx < 0 ? ex - grow : ex - arm - grow, top = sy < 0 ? ey - grow : ey - 4 - grow;
+          ctx.fillRect(left, top, arm + 2 * grow, 4 + 2 * grow);
+          ctx.fillRect(sx < 0 ? ex - grow : ex - 4 - grow, sy < 0 ? ey - grow : ey - arm - grow, 4 + 2 * grow, arm + 2 * grow);
+        }
       }
     }
     ctx.globalAlpha = 1;
@@ -2157,23 +2569,83 @@ export class Renderer {
     classic:  { size: 20, family: FONT_LABEL, weight: 600, spacing: 0.3, padX: 22, padY: 10, headH: 0,  minW: 100, maxW: 280, mT: 4,  mB: 6,  mS: 5  },
   };
 
-  // Last words: one speaker at a time, in screen space under the result card.
-  //   lw.kind : 'last' (victim) | 'reply' (killer or witness)
-  //   lw.id/name/color/light/dark : the racer's colour
-  //   lw.persona : PERSONAS entry (js/config/personas.js); persona.bubble is the style key
-  //   lw.text    : the finished line (case already applied)
-  //   lw.shown   : characters typed so far (0..text.length)
-  //   lw.age, lw.dur : seconds since the bubble opened / how long it stays
-  //   lw.x, lw.y : racer centre on screen (logical px, 540x960); lw.size: its side on screen
-  //   lw.alive   : false once the racer has died (the bubble may linger)
-  drawLastWords(lw) {
+  // Joint non-overlapping layout for one or more simultaneous speech bubbles.
+  drawLastWordsList(list, subjects = null, avoidRects = [], hasParryFace = false) {
+    if (!list || !list.length) return;
+    if (list.length === 1 && (!avoidRects || !avoidRects.length)) {
+      this.drawLastWords(list[0], [], hasParryFace);
+      return;
+    }
+    const { ctx } = this;
+    const compact = list.length >= 4;
+    const items = [];
+    for (const lw of list) {
+      if (!lw || lw.dur <= 0 || lw.age < 0 || lw.age >= lw.dur) continue;
+      const key = lw.persona?.bubble && Renderer.LW_STYLES[lw.persona.bubble] ? lw.persona.bubble : 'classic';
+      const baseSpec = Renderer.LW_STYLES[key];
+      const spec = compact
+        ? { ...baseSpec, size: Math.round(baseSpec.size * 0.9), maxW: Math.round(baseSpec.maxW * 0.86), padX: Math.max(11, baseSpec.padX - 3), padY: Math.max(7, baseSpec.padY - 2) }
+        : baseSpec;
+      const alive = lw.alive !== false;
+      const inT = clamp01(lw.age / 0.12);
+      const inScale = inT < 0.72 ? Math.pow(inT / 0.72, 0.75) * 1.08 : 1.08 - 0.08 * ease((inT - 0.72) / 0.28);
+      const outT = clamp01((lw.dur - lw.age) / 0.15);
+      const scale = inScale * ease(outT);
+      if (scale <= 0.02) continue;
+
+      if (alive && lw.size >= 10 && !(hasParryFace && lw.kind === 'parry')) {
+        ctx.save();
+        ctx.globalAlpha = Math.min(clamp01(lw.age / 0.07), ease(outT));
+        this.lwDrawFace(lw, key);
+        ctx.restore();
+      }
+      const fullText = key === 'flat' ? (lw.text || '').toLowerCase() : (lw.text || '');
+      const wrap = this.lwWrapText(fullText, spec, key);
+      const lineH = Math.round(spec.size * 1.18);
+      const padL = spec.padX + (key === 'flat' ? 6 : 0);
+      const padR = spec.padX;
+      const bw = Math.max(spec.minW, Math.ceil(wrap.maxW + padL + padR));
+      const bh = spec.headH + spec.padY * 2 + wrap.lines.length * lineH;
+      const margin = { l: spec.mS, r: spec.mS, t: spec.mT, b: spec.mB };
+      items.push({ lw, key, spec, alive, scale, wrap, lineH, padL, padR, bw, bh, margin });
+    }
+    if (!items.length) return;
+
+    // Sort top-to-bottom (ties left-to-right) so tails stay short and never cross.
+    const sorted = [...items].sort((a, b) => a.lw.y - b.lw.y || a.lw.x - b.lw.x);
+    const occupied = [...(avoidRects || [])];
+    const racers = (subjects && subjects.length ? subjects : items.map((it) => it.lw)).map((r) => {
+      const h = (r.size || 24) / 2 + 5;
+      return { x0: r.x - h, y0: r.y - h, x1: r.x + h, y1: r.y + h };
+    });
+    for (const it of sorted) {
+      it.place = this.lwPlaceMulti(it.lw, it.bw, it.bh, it.margin, occupied, racers, items.length > 1);
+      occupied.push({
+        x0: it.place.bx - it.margin.l, y0: it.place.by - it.margin.t,
+        x1: it.place.bx + it.bw + it.margin.r, y1: it.place.by + it.bh + it.margin.b,
+      });
+    }
+    // Render bubbles with longer tails first so closer bubbles always sit cleanly on top.
+    const ordered = [...sorted].sort((a, b) => {
+      const da = Math.hypot(a.place.tipX - a.place.ax, a.place.tipY - a.place.ay);
+      const db = Math.hypot(b.place.tipX - b.place.ax, b.place.tipY - b.place.ay);
+      return db - da;
+    });
+    for (const it of ordered) this.lwRenderBubble(it);
+  }
+
+  // Last words: single speaker (or caller using pres.lastWords directly).
+  drawLastWords(lw, avoidRects = [], hasParryFace = false) {
     if (!lw || lw.dur <= 0 || lw.age < 0 || lw.age >= lw.dur) return;
+    if (avoidRects && avoidRects.length) {
+      this.drawLastWordsList([lw], [lw], avoidRects, hasParryFace);
+      return;
+    }
     const { ctx } = this;
     const key = lw.persona?.bubble && Renderer.LW_STYLES[lw.persona.bubble] ? lw.persona.bubble : 'classic';
     const spec = Renderer.LW_STYLES[key];
     const alive = lw.alive !== false;
 
-    // Pop in (~0.12s with overshoot), shrink cleanly away over the last ~0.15s.
     const inT = clamp01(lw.age / 0.12);
     const inScale = inT < 0.72
       ? Math.pow(inT / 0.72, 0.75) * 1.08
@@ -2182,15 +2654,13 @@ export class Renderer {
     const scale = inScale * ease(outT);
     if (scale <= 0.02) return;
 
-    // Tiny expressive face on the living racer square.
-    if (alive && lw.size >= 10) {
+    if (alive && lw.size >= 10 && !(hasParryFace && lw.kind === 'parry')) {
       ctx.save();
       ctx.globalAlpha = Math.min(clamp01(lw.age / 0.07), ease(outT));
       this.lwDrawFace(lw, key);
       ctx.restore();
     }
 
-    // Wrap full finished text so the bubble never shifts size while typing.
     const fullText = key === 'flat' ? (lw.text || '').toLowerCase() : (lw.text || '');
     const wrap = this.lwWrapText(fullText, spec, key);
     const lineH = Math.round(spec.size * 1.18);
@@ -2198,10 +2668,14 @@ export class Renderer {
     const padR = spec.padX;
     const bw = Math.max(spec.minW, Math.ceil(wrap.maxW + padL + padR));
     const bh = spec.headH + spec.padY * 2 + wrap.lines.length * lineH;
-
-    // Place bubble in safe bounds without covering the racer.
     const margin = { l: spec.mS, r: spec.mS, t: spec.mT, b: spec.mB };
     const place = this.lwPlace(lw, bw, bh, margin);
+    this.lwRenderBubble({ lw, key, spec, alive, scale, wrap, lineH, padL, padR, bw, bh, margin, place });
+  }
+
+  lwRenderBubble(it) {
+    const { ctx } = this;
+    const { lw, key, spec, alive, scale, wrap, lineH, padL, padR, bw, bh, margin, place } = it;
     let { bx, by, side, ax, ay, tipX, tipY } = place;
 
     // Deterministic per-style idle motion and post-death sag.
@@ -2248,6 +2722,131 @@ export class Renderer {
     if (!alive) this.lwDrawCracks(lw, key, geom);
 
     ctx.restore();
+  }
+
+  // Place one bubble inside LW_SAFE without overlapping occupied rects (other bubbles/stamps)
+  // and strongly preferring not to cover any racer square.
+  lwPlaceMulti(lw, bw, bh, m, occupied, racers, multi) {
+    const S = Renderer.LW_SAFE;
+    const ow = bw + m.l + m.r, oh = bh + m.t + m.b;
+    const rx = lw.x, ry = lw.y;
+    const half = lw.size / 2 + 3;
+    const rightFor = (y1) => (y1 > S.splitY ? S.rBot : S.rTop);
+    const clamp = (v, lo, hi) => (hi < lo ? lo : v < lo ? lo : v > hi ? hi : v);
+    const overlapArea = (a, b, pad = 0) => {
+      const ix = Math.min(a.x1 + pad, b.x1) - Math.max(a.x0 - pad, b.x0);
+      const iy = Math.min(a.y1 + pad, b.y1) - Math.max(a.y0 - pad, b.y0);
+      return ix > 0 && iy > 0 ? ix * iy : 0;
+    };
+    const segHitsRect = (x0, y0, x1, y1, r) => {
+      let t0 = 0, t1 = 1;
+      const dx = x1 - x0, dy = y1 - y0;
+      const clip = (p, q) => {
+        if (Math.abs(p) < 1e-6) return q >= 0;
+        const t = q / p;
+        if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+        else { if (t < t0) return false; if (t < t1) t1 = t; }
+        return true;
+      };
+      return clip(-dx, x0 - r.x0) && clip(dx, r.x1 - x0) && clip(-dy, y0 - r.y0) && clip(dy, r.y1 - y0) && t0 <= t1;
+    };
+    const computeTail = (ox0, oy0) => {
+      const bx = ox0 + m.l, by = oy0 + m.t;
+      const bcx = bx + bw / 2, bcy = by + bh / 2;
+      const dxC = rx - bcx, dyC = ry - bcy;
+      let side;
+      if (by + bh <= ry - half + 6) side = 'top';
+      else if (by >= ry + half - 6) side = 'bottom';
+      else if (Math.abs(dxC) > Math.abs(dyC)) side = dxC > 0 ? 'left' : 'right';
+      else side = dyC > 0 ? 'top' : 'bottom';
+      const insetH = Math.min(20, bw * 0.28), insetV = Math.min(14, bh * 0.32);
+      let ax, ay, tipX, tipY;
+      if (side === 'top') {
+        ax = clamp(rx, bx + insetH, bx + bw - insetH); ay = by + bh;
+        tipX = clamp(rx, 8, VIEW_W - 8); tipY = ry - half + 2;
+      } else if (side === 'bottom') {
+        ax = clamp(rx, bx + insetH, bx + bw - insetH); ay = by;
+        tipX = clamp(rx, 8, VIEW_W - 8); tipY = ry + half - 2;
+      } else if (side === 'left') {
+        ax = bx + bw; ay = clamp(ry, by + insetV, by + bh - insetV);
+        tipX = rx - half + 2; tipY = clamp(ry, S.t, S.b);
+      } else {
+        ax = bx; ay = clamp(ry, by + insetV, by + bh - insetV);
+        tipX = rx + half - 2; tipY = clamp(ry, S.t, S.b);
+      }
+      const maxReach = multi ? 86 : 52;
+      const dx = tipX - ax, dy = tipY - ay, dist = Math.hypot(dx, dy);
+      if (dist > maxReach) { tipX = ax + (dx / dist) * maxReach; tipY = ay + (dy / dist) * maxReach; }
+      return { bx, by, side, ax, ay, tipX, tipY };
+    };
+
+    const cands = [];
+    const addCand = (ox0, oy0) => {
+      if (oy0 < S.t || oy0 + oh > S.b) return;
+      const maxR = rightFor(oy0 + oh);
+      const x = clamp(ox0, S.l, maxR - ow);
+      if (x < S.l || x + ow > maxR) return;
+      cands.push({ ox0: x, oy0 });
+    };
+
+    // 1. Direct neighbours around the speaker.
+    for (const gap of [16, 9]) {
+      addCand(rx - ow / 2, ry - half - gap - oh);
+      addCand(rx - ow / 2, ry + half + gap);
+      addCand(rx - half - gap - ow, clamp(ry - oh / 2, S.t, S.b - oh));
+      addCand(rx + half + gap, clamp(ry - oh / 2, S.t, S.b - oh));
+    }
+    // 2. Stacked above/below/beside any already-placed bubble or stamp.
+    for (const r of occupied) {
+      for (const tx of [rx - ow / 2, S.l + 4, (S.l + rightFor(r.y1 + oh + 8) - ow) / 2, rightFor(r.y1 + oh + 8) - ow - 4]) {
+        addCand(tx, r.y0 - oh - 8);
+        addCand(tx, r.y1 + 8);
+      }
+      addCand(r.x0 - ow - 8, clamp(ry - oh / 2, S.t, S.b - oh));
+      addCand(r.x1 + 8, clamp(ry - oh / 2, S.t, S.b - oh));
+    }
+    // 3. Clean vertical sweep inside LW_SAFE as guaranteed non-overlapping fallback.
+    for (let y = S.t; y <= S.b - oh; y += 22) {
+      const maxR = rightFor(y + oh);
+      addCand(rx - ow / 2, y);
+      addCand(S.l + 2, y);
+      addCand(maxR - ow - 2, y);
+    }
+
+    const scoreCand = (c, pad) => {
+      const rect = { x0: c.ox0, y0: c.oy0, x1: c.ox0 + ow, y1: c.oy0 + oh };
+      let occOverlap = 0;
+      for (const o of occupied) occOverlap += overlapArea(rect, o, pad);
+      if (occOverlap > 0) return { ok: false, overlap: occOverlap, score: 1e9 + occOverlap };
+      let racerHits = 0;
+      for (const r of racers) if (overlapArea(rect, r, 0) > 0) racerHits++;
+      const tail = computeTail(c.ox0, c.oy0);
+      let tailCross = 0;
+      for (const o of occupied) if (segHitsRect(tail.ax, tail.ay, tail.tipX, tail.tipY, o)) tailCross++;
+      const cx = c.ox0 + ow / 2, cy = c.oy0 + oh / 2;
+      const dist = Math.hypot(cx - rx, cy - ry);
+      const naturalSide = (ry < (S.t + S.b) * 0.48 && cy < ry) || (ry >= (S.t + S.b) * 0.48 && cy > ry) ? -20 : 0;
+      return { ok: true, overlap: 0, score: dist + racerHits * 800 + tailCross * 650 + naturalSide, tail };
+    };
+
+    let best = null, bestScore = Infinity;
+    for (const pad of [6, 1]) {
+      for (const c of cands) {
+        const res = scoreCand(c, pad);
+        if (res.ok && res.score < bestScore) { best = res.tail; bestScore = res.score; }
+      }
+      if (best) break;
+    }
+    if (!best) {
+      let minOv = Infinity, fallback = null;
+      for (const c of cands) {
+        const res = scoreCand(c, 0);
+        if (res.overlap < minOv) { minOv = res.overlap; fallback = c; }
+      }
+      fallback ??= { ox0: clamp(rx - ow / 2, S.l, rightFor(S.t + oh) - ow), oy0: S.t };
+      best = computeTail(fallback.ox0, fallback.oy0);
+    }
+    return best;
   }
 
   lwHash(i, step) {
