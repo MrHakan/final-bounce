@@ -61,7 +61,7 @@ GENERATE → WATCH → (REPLAY) → RENDER → DOWNLOAD → NEW SEED
 ```
 
 1. Choose 4–8 racers and a map size under **Race setup**. Enter a seed and press **Build course**, or press **Random seed** / **New seed**. The page URL updates to
-   `?seed=…&preset=…&p=2` for a new race, so the address bar is always a share link.
+   `?seed=…&preset=…&p=2&s2=1&ip=1` for a new race, so the address bar is always a share link.
 2. **Play** starts the race at once, with a short title over the first seconds
    ("WHO ESCAPES THE FLOOD?" and a line explaining the bricks). A slow-motion
    moment when someone finishes is followed by the result card (~1.8 s). The old
@@ -82,7 +82,7 @@ GENERATE → WATCH → (REPLAY) → RENDER → DOWNLOAD → NEW SEED
 | Transport | Play / Pause, Restart, Replay, New seed, Close cam toggle, speed ¼× ½× 1× 2× 4× 8× (8× is for testing; exports always use exact 1× time) |
 | Seed & course | world seed, Build course, Random seed, Copy seed, Copy link, preset, racers, map size |
 | Interesting race | minimum score, maximum candidates, Generate interesting race |
-| Race settings | difficulty (Easy/Normal/Hard/Chaos), race mode (First wins / Survivors finish), map complexity, barrier density, map length, final wall HP, purple pursuit (Hunter / Alive / Classic), purple speed, contestant speed, course pull, blade kills, blade on/off, reject bad races |
+| Race settings | difficulty (Easy/Normal/Hard/Chaos), race mode (First wins / Survivors finish), Wait for 2nd, Ivory parry, map complexity, barrier density, map length, final wall HP, purple pursuit (Hunter / Alive / Classic), purple speed, contestant speed, course pull, blade kills, blade on/off, reject bad races |
 | View | camera (Auto/Static/Follow pack/Follow leader), close camera, particles, trails, camera shake, text overlays, talk (Full/Last words only/Off), HUD, title over the start, intro card, countdown, death markers, safe-area guide, debug view, end text |
 | Sound | master, effects and music volume, mute, test sound |
 | Export video | frame rate (60/30), quality, format (only formats this browser can encode), Render video, Cancel, Auto: find race + render, Batch, Download, Copy caption, Convert to MP4 (only when the file is WebM), Live capture |
@@ -200,10 +200,12 @@ New random seeds are unsigned 64-bit values drawn with Web Crypto and displayed 
 
 A race is fully defined by **seed + race settings**. The settings under *Race
 settings* are part of the replay key and are written into share links
-(`?seed=7D92A1&preset=chaos&d=hard&p=2&w=0`). `p=2` selects **Hunter**, the
-default for new races and presets, and `p=1` selects **Alive**. A link with a seed
-but no `p` uses **Classic** so old races still replay. Alive and Classic links
-replay exactly as before Hunter. Settings under *View* and *Sound* are presentation only.
+(`?seed=7D92A1&preset=chaos&d=hard&p=2&s2=1&ip=1&w=0`). `p=2` selects **Hunter**,
+`p=1` selects **Alive**. A seeded link without `p` uses **Classic**.
+
+New races and presets use Hunter with **Wait for 2nd** (`s2=1`) and **Ivory parry**
+(`ip=1`) on. A seeded link without either key leaves that rule off. This keeps
+old replays intact. *View* and *Sound* only change the presentation.
 
 Share links use the settings of the loaded race. Apply edits under *Race settings*
 before sharing them. With *Reject bad races* off, generation keeps the first
@@ -277,14 +279,14 @@ differently in another browser family.
   while the racers are still locked in the stalls and then close in on whoever
   falls behind (at a gate, in the plug). **Classic** uses just this schedule.
   **Alive** waits at 20 px if any stall column still has no opening. It cannot
-  crush anyone while the puzzle is locked. Once the lanes are clear and at least
-  two racers are still running, it can lunge at the last racer. It waits until
-  the racer is in the outer third of its reach (usually 24–36 px ahead), then
-  stops for 0.75 s. The floor it will take is shaded, with a
-  solid line where the lunge stops.
+  crush anyone while the puzzle is locked. Once the lanes are clear, it can
+  lunge if at least two racers are running or the race is waiting for second.
+  It waits until the last racer is in the outer third of its reach (usually
+  24–36 px ahead), then stops for 0.75 s. The floor it will take is shaded,
+  with a solid line where the lunge stops.
   It lunges to the line in 0.3 s, then runs at half speed for 0.6 s. The lunge
-  covers at most 36 px (less at low speed caps). It cannot take out the last
-  racer. Warnings are at least 5 s apart. At 16 course px from the first
+  covers at most 36 px (less at low speed caps). It cannot wipe out the whole
+  pack. Warnings are at least 5 s apart. At 16 course px from the first
   checkerboard tile, the front backs off 36 px to leave room at the last bend.
   **Hunter** is Alive with five attacks instead of one lunge. Each attack
   marks the exact tiles it will take on the floor, waits, then sweeps them.
@@ -300,10 +302,17 @@ differently in another browser family.
   | Eruption | legendary | 1% | 1.4 s | a 72 px circle about 88 px ahead of the middle racer, in its hall |
 
   The first 3 s after the stalls open allow only Lunge and Lash. At most one
-  Eruption per race. Attacks stay 16 px clear of the finish, cannot kill the
-  last racer, and are 5–10 s apart (longer after rarer ones). No blade kills
-  while the stalls are locked or a warning is up. The HUD names the attack and
-  its tier. A strike cut short (one racer left, a winner) still recedes.
+  Eruption per race. Attacks stay 16 px clear of the finish. They come 5–10 s
+  apart (longer after rarer ones). Until someone finishes, attacks cannot kill
+  the last racer. No blade kills while the stalls are locked or a warning is up.
+  The HUD names the attack and its tier.
+
+  **Ivory parry.** In an eight-racer Hunter race, Ivory can slap back a strike
+  that would kill it. The chance is 1 in 200 (0.5%) per lethal strike, not per
+  tick. Ivory takes a lethal strike in roughly one race in three, so a daily
+  series sees a parry about once every one to two months. Ivory survives and
+  the strike recedes on the next tick.
+  The solid flood and blades can still kill Ivory.
 
   In 300 medium races (seeds `ATK…`), attacks fired 60 / 24 / 10 / 5 / 1% of
   the time; a Lash killed about half the time, Jaws, Tidal wave and Eruption
@@ -318,12 +327,16 @@ differently in another browser family.
   another racer stops it from being pushed any further. Coming within 1.5
   body-widths logs a near miss.
 - **Finish.** A racer finishes when its centre enters the checkered zone.
-  *First wins* ends the race 0.6 s after the first finisher. *Survivors finish*
-  runs until everyone has finished or died, or until the timeout.
+  In *First wins*, the first racer across wins. With **Wait for 2nd** on, the
+  purple keeps hunting for up to 3 s, even if only one racer is still running.
+  The wait ends when someone takes second or nobody is left to chase. The race
+  runs another 0.6 s after the wait. Anyone who crosses in that time still counts.
+  With the setting off, the 0.6 s starts at the first finish.
+  *Survivors finish* runs until everyone has finished or died, or until the timeout.
 
 Every system talks through events (`contestant:bounce`, `contestant:collision`,
 `barrier:damage`, `barrier:destroy`, `weapon:pickup`, `contestant:killed`,
-`danger:nearMiss`, `contestant:finish`, `race:end`, …). Audio, particles, the
+`danger:nearMiss`, `danger:parry`, `contestant:finish`, `race:end`, …). Audio, particles, the
 event log and the stats panel subscribe to these. Gameplay code never calls them.
 
 ## Procedural generation
@@ -360,7 +373,9 @@ varies the plan, the proportions and the contents.
    world, every colour present in the stalls, no large sealed pockets), then a
    **headless test race** rejects layouts where everyone dies almost immediately,
    nobody passes 30 % of the course, the race times out, there is no winner, or
-   the duration falls outside the preset's range.
+   the duration falls outside the preset's range. In *First wins*, this check
+   uses the winner's time plus 0.6 s. Waiting for second cannot change the
+   course. The score and video use the full race.
 6. On rejection, the next attempt stream of the same seed is tried (up to 14). The
    seed → course mapping stays a pure function. Measured over 150 seeds per preset,
    the average is 0.06–0.3 extra attempts per seed (it was 1.4–3.4 with the old
@@ -649,7 +664,8 @@ The tests check:
 
 - same seed → same map, same winner and duration, same event timeline; results
   independent of frame rate (30 / 59.94 / 144 fps); different seeds → different maps
-- old links replay Classic, new links preserve the pursuit setting
+- old links keep their finish times, placings and deaths. New links preserve both race rules
+- a forced Ivory parry and second place replay at 30, 59.94 and 144 fps
 - Alive waits for the stalls, warns before a surge, stays within its marked
   reach and leaves the finish clear
 - Hunter is frame-rate independent and scores rarer escapes and kills higher
