@@ -3,6 +3,7 @@ import { DT, SIM_HZ, contestantById } from '../config/presets.js';
 import { personaById } from '../config/personas.js';
 import { LINES, PAIRS, RELATIONS } from '../config/dialogue.js';
 import { PHEW } from '../config/phew.js';
+import { ESCAPE } from '../config/escape.js';
 import { TIER_RANK, findCloseCalls } from './CloseCalls.js';
 import { Camera, FRAME } from '../rendering/Camera.js';
 import { Simulation } from './Simulation.js';
@@ -17,6 +18,9 @@ const FINISH_GUARD = 18;      // 0.15 s: never zoom away from a winning finish
 const SOFT_BUDGET = 7.6;      // cap (s) on non-parry slow-motion extra time per race
 const NEAR_ZOOM = 2.6;
 const PARRY_ZOOM = 4.6;
+const RESCUE_ZOOM = 3.1;
+const RESCUE_STAGGER = 0.78;  // s between the thanks and the answer
+const SCENE = { before: 8, after: 62, open: 0.3 }; // ticks around the finish waking up / the wall breaking; s until the words
 const MAX_TICK_DV = 0.095;    // keeps every generated clock smooth (|dv| < 0.1 per tick)
 
 export const MIN_READ_S = 1.2;
@@ -87,6 +91,9 @@ PARRY.zoomIn = PARRY.elapsed[PARRY.before] * 0.72;
 PARRY.open = PARRY.elapsed[PARRY.before] + 0.40;
 PARRY.close = Math.max(PARRY.open + 1.32, PARRY.duration - PARRY.elapsed[PARRY.ramp] * 0.38);
 
+// What killed a racer (event `attack`, or `by` for a crush) -> pool in config/escape.js.
+const ESCAPE_DEATHS = { grab: 'held', checkmate: 'checker', checker: 'checker' };
+
 const clockOf = (moment) => moment.clock ?? (moment.kind === 'parry' ? PARRY : moment.kind === 'near' ? NEAR : moment.reply ? DUET : SOLO);
 export const momentExtra = (moment) => clockOf(moment).duration - clockOf(moment).costs.length * DT;
 export const tickSeconds = (moment) => clockOf(moment).costs;
@@ -113,6 +120,15 @@ function chooseLine(seed, tick, id, pool, other, used, salt = '') {
   }
   const all = (fallback || []).map((s) => formatLine(personaById(id), s, other));
   return all.length ? all[pick % all.length] : '';
+}
+
+// Lines of the Grab and of the race in which the finish wakes up (config/escape.js).
+export function chooseEscape(seed, tick, id, pool, other = null, used = new Set()) {
+  const lines = ESCAPE[id][pool].map((s) => formatLine(personaById(id), s.replace(/\{by\}|\{to\}/g, '{killer}'), other));
+  const fresh = lines.filter((s) => !used.has(s)), from = fresh.length ? fresh : lines;
+  const text = from[hashSeed(`${seed}/${id}/${tick}/${pool}`)[0] % from.length];
+  used.add(text);
+  return text;
 }
 
 function choosePhew(seed, call, used) {
@@ -194,6 +210,31 @@ function makeMomentClock(m, pace = 1, maxBefore = Infinity, maxAfter = Infinity)
     c.zoomIn = c.elapsed[c.before] * 0.72;
     c.open = c.elapsed[c.before] + 0.40;
     c.close = Math.min(c.duration - 0.14, Math.max(c.open + need, c.duration - c.elapsed[c.ramp] * 0.36));
+    return c;
+  }
+  if (m.kind === 'scene') {
+    // The camera is on its way for the first part; the words need the rest.
+    const before = Math.min(maxBefore, SCENE.before), after = Math.min(maxAfter, SCENE.after);
+    const need = SCENE.open + bubbleDurFor(m.stamp) + 0.1;
+    const c = solveClock(before, after, Math.min(24, Math.floor((before + after) / 2)), 0.2, 0.7, 0, 0.3, 0, (probe) => (
+      probe.duration - probe.elapsed[probe.before] >= need
+    ));
+    c.zoomIn = c.elapsed[c.before];
+    c.open = c.elapsed[c.before] + SCENE.open;
+    c.close = Math.min(c.duration, c.open + bubbleDurFor(m.stamp));
+    return c;
+  }
+  if (m.kind === 'rescue') {
+    // "HELP!" while the hand still holds on, SAVED! at the bump, thanks, and the answer over its tail.
+    const cry = m.cry ? bubbleDurFor(m.cry) : 0, thanks = bubbleDurFor(m.text), answer = bubbleDurFor(m.answer);
+    const before = Math.min(maxBefore, m.cry ? Math.min(m.held, 80) : 34), after = Math.min(maxAfter, 104);
+    const wantPost = Math.max(0.38 + thanks, 0.38 + RESCUE_STAGGER + answer) + 0.18;
+    const c = solveClock(before, after, Math.min(26, Math.floor((before + after) / 2)), 0.18, 0.6, 0, 0.32, 0, (probe) => (
+      probe.duration - probe.elapsed[probe.before] >= wantPost && probe.elapsed[probe.before] >= (cry ? cry + 0.12 : 0)
+    ));
+    c.zoomIn = c.elapsed[c.before] * (cry ? 0.3 : 0.8);
+    c.open = c.elapsed[c.before] + 0.38;
+    c.close = Math.min(c.duration - 0.12, c.open + thanks);
     return c;
   }
   if (m.kind === 'near') {
@@ -327,6 +368,8 @@ function applyClock(m, pace, maxBefore = Infinity, maxAfter = Infinity) {
 }
 
 export function lastOnly(m) {
+  if (m.kind === 'scene') return m;
+  if (m.kind === 'rescue') return { ...m, text: null, answer: null, cry: null };
   if (m.kind === 'near') {
     return {
       ...m,
@@ -359,6 +402,13 @@ function parryDirection(level, x, y) {
   }
   return { dirX: 0, dirY: 1 };
 }
+
+const freeOfBudget = (m) => m.kind === 'parry' || m.kind === 'scene';
+
+export const SCENES = {
+  finishWakes: { scene: 'wake', stamp: 'THE FINISH WOKE UP', zoom: 2.5 },
+  passage: { scene: 'way', stamp: 'SECRET WAY OUT', zoom: 2.3 },
+};
 
 export function planLastWords(result, mode, level, calls = level ? findCloseCalls(result, level) : []) {
   const used = new Set();
@@ -459,7 +509,8 @@ export function planLastWords(result, mode, level, calls = level ? findCloseCall
         if (s && (s.leader === id || (victim && victim.progress >= 0.9))) pool = 'close';
         if (s && !s.ended) s.step();
       }
-      const text = chooseLine(result.seed, e.tick, id, pool, killer, used);
+      const how = !killer && ESCAPE_DEATHS[e.attack ?? e.by];
+      const text = how ? chooseEscape(result.seed, e.tick, id, how, null, used) : chooseLine(result.seed, e.tick, id, pool, killer, used);
       victims.push({ id, killer, cause: killer ? 'kill' : 'danger', tick: e.tick, x: e.x, y: e.y, text });
     }
     if (victims.length === 1) {
@@ -546,17 +597,25 @@ export function planLastWords(result, mode, level, calls = level ? findCloseCall
     }
   };
 
+  // The rare race: the finish wakes up, then the wall breaks. The viewer must see both.
+  const sceneMoments = Object.entries(SCENES).flatMap(([type, scene]) => {
+    const e = result.log.find((f) => f.type === type);
+    return e && e.tick >= 1 && e.tick < cutoff
+      ? [{ kind: 'scene', id: null, ...scene, tick: e.tick, firstTick: e.tick, lastTick: e.tick, x: e.x, y: e.y, text: null, victims: [], escapers: [] }]
+      : [];
+  });
+
   // Start with mandatory moments: Parries + Deaths (never dropped).
-  const core = [...parryMoments, ...deathMoments]
+  const core = [...parryMoments, ...sceneMoments, ...deathMoments]
     .sort((a, b) => a.firstTick - b.firstTick || a.lastTick - b.lastTick);
   const nonParryCount = deathMoments.length;
   const deathPace = nonParryCount >= 5 ? 0.52 : nonParryCount >= 4 ? 0.68 : 1;
-  buildList(core, core.map((m) => (m.kind === 'parry' ? 1 : deathPace)));
+  buildList(core, core.map((m) => (freeOfBudget(m) ? 1 : deathPace)));
 
   // If mandatory deaths alone exceed SOFT_BUDGET, tighten death pace (still preserving full readTime!).
-  const sumNonParryExtra = (list) => list.reduce((s, m) => s + (m.kind === 'parry' ? 0 : momentExtra(m)), 0);
+  const sumNonParryExtra = (list) => list.reduce((s, m) => s + (freeOfBudget(m) ? 0 : momentExtra(m)), 0);
   if (sumNonParryExtra(core) > SOFT_BUDGET) {
-    buildList(core, core.map((m) => (m.kind === 'parry' ? 1 : 0.42)));
+    buildList(core, core.map((m) => (freeOfBudget(m) ? 1 : 0.42)));
   }
 
   // 3. Priority 2 — Close calls: ranked by rarity then closest gap; dropped first when over budget.
@@ -611,6 +670,24 @@ export function planLastWords(result, mode, level, calls = level ? findCloseCall
   // Greedily admit close calls in priority order while within SOFT_BUDGET and clear of other moments.
   const accepted = [...core];
   const minClearTicks = Math.round(MIN_TEXT_GAP * SIM_HZ);
+  // A rescue from the Grab is worth more than any close call: it goes first.
+  for (const e of result.log.filter((f) => f.type === 'rescue' && f.tick >= 1 && f.tick < cutoff)) {
+    const held = e.tick - (result.log.findLast((f) => f.type === 'grab' && f.actor === e.target && f.tick <= e.tick)?.tick ?? e.tick);
+    const m = {
+      kind: 'rescue', id: e.target, by: e.actor, attack: 'grab', held, tick: e.tick, firstTick: e.tick, lastTick: e.tick, x: e.x, y: e.y,
+      cry: held >= 50 ? chooseEscape(result.seed, e.tick, e.target, 'held', null, used) : null,
+      text: chooseEscape(result.seed, e.tick, e.target, 'saved', e.actor, used),
+      answer: chooseEscape(result.seed, e.tick, e.actor, 'rescuer', e.target, used),
+      victims: [], escapers: [], zoom: RESCUE_ZOOM,
+    };
+    const { maxBefore, maxAfter } = boundsFor(m);
+    applyClock(m, 1, maxBefore, maxAfter);
+    if (m.clock.close - m.clock.open < readTime(m.text)) continue;
+    if (accepted.some((o) => m.start < o.end + minClearTicks && o.start < m.end + minClearTicks)) continue;
+    if (sumNonParryExtra(accepted) + momentExtra(m) > SOFT_BUDGET + 2) continue;
+    accepted.push(m);
+    accepted.sort((a, b) => a.firstTick - b.firstTick || a.lastTick - b.lastTick);
+  }
   for (const cand of nearCandidates) {
     const { maxBefore, maxAfter } = boundsFor(cand);
     const nearPace = accepted.length >= 4 ? 0.65 : 1;
@@ -709,6 +786,27 @@ export function shotAt(moment, tick, acc) {
       bubbles[0] || { kind: 'parry', id: moment.id, text: '', age: -1, dur: 0, shown: 0 };
     const lastClose = Math.max(C.close, ...(moment.victims || []).map((v) => v.close || 0));
     return { t, lastClose, focus, pan: 0, ...b0, bubbles, hit, stampDur };
+  }
+
+  if (moment.kind === 'scene') {
+    return { t, lastClose: C.close, focus, pan: 0, key: 'scene', kind: 'scene', id: null, text: null, age: -1, dur: 0, shown: 0, bubbles: [], hit: t - C.open, stampDur: C.close - C.open };
+  }
+
+  if (moment.kind === 'rescue') {
+    const savedT = C.elapsed[C.before];
+    const line = (key, id, text, open, dur) => ({ key, kind: 'near', id, text, age: t - open, dur, type: C.type,
+      shown: Math.ceil(text.length * Math.min(1, Math.max(0, (t - open) / C.type))) });
+    const bubbles = [];
+    if (moment.cry) bubbles.push(line('cry', moment.id, moment.cry, 0.06, savedT - 0.06));
+    if (moment.text) bubbles.push(line('saved', moment.id, moment.text, C.open, C.close - C.open));
+    let lastClose = C.close;
+    if (moment.answer) {
+      const open = C.open + RESCUE_STAGGER, dur = Math.min(bubbleDurFor(moment.answer), C.duration - 0.1 - open);
+      lastClose = Math.max(lastClose, open + dur);
+      bubbles.push(line('answer', moment.by, moment.answer, open, dur));
+    }
+    const active = bubbles.find((b) => b.age >= 0 && b.age < b.dur) || bubbles[0] || line('saved', moment.id, '', 0, 0);
+    return { t, lastClose, focus, pan: 0, ...active, bubbles, miss: t - savedT, stampDur: Math.max(MIN_READ_S, C.close - savedT) };
   }
 
   if (moment.kind === 'near') {

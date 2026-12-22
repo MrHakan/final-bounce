@@ -6,7 +6,7 @@ import { evaluateRace } from '../generation/EntertainmentEvaluator.js';
 import { buildCourseField } from '../generation/CourseField.js';
 import { Simulation } from '../core/Simulation.js';
 import { Game } from '../core/Game.js';
-import { formatLine, momentExtra, planLastWords, tickSeconds, readTime, MIN_TEXT_GAP } from '../core/LastWords.js';
+import { formatLine, momentExtra, planLastWords, shotAt, tickSeconds, readTime, MIN_TEXT_GAP } from '../core/LastWords.js';
 import { FRAME_CX, FRAME_CY } from '../rendering/Camera.js';
 import { BLADE_GAP, CLOSE_GAP, findCloseCalls } from '../core/CloseCalls.js';
 import { EventBus } from '../core/EventBus.js';
@@ -18,6 +18,7 @@ import { PERSONAS } from '../config/personas.js';
 import { LINES, PAIRS, RELATIONS } from '../config/dialogue.js';
 import { PHEW } from '../config/phew.js';
 import { TALKS, LIMITS, MEMORY, TURNS } from '../config/talks.js';
+import { ESCAPE, PANIC } from '../config/escape.js';
 import { planTalks, talkAt, talkTime, memoryTalks } from '../core/Talks.js';
 import { makeWall } from '../entities/Wall.js';
 import { makeBarrier } from '../entities/Barrier.js';
@@ -1221,6 +1222,50 @@ export const TESTS = [
       if (amp <= 0.1 && rms < want * 0.9) return `amp ${amp}: rms ${rms.toFixed(3)} below ${want.toFixed(3)}`;
     }
     return true;
+  }],
+  ['Escape lines: short, in character and never said twice', () => {
+    const seen = new Set();
+    for (const src of [LINES, PHEW]) for (const { id } of CONTESTANTS) for (const lines of Object.values(src[id])) for (const l of lines) seen.add(l.toLowerCase().replace(/[^a-z0-9{}]/g, ''));
+    for (const { id } of CONTESTANTS) {
+      const { case: c } = PERSONAS[id];
+      const cased = (s) => { const r = s.replace(/\{\w+\}/g, ''); return r === (c === 'upper' ? r.toUpperCase() : c === 'lower' ? r.toLowerCase() : r); };
+      for (const [pool, min] of Object.entries({ held: 4, saved: 4, rescuer: 4, wake: 3, way: 2, board: 3, checker: 3, left: 2 })) {
+        if (ESCAPE[id][pool].length < min) return `${id}: ${pool} pool size`;
+        for (const l of ESCAPE[id][pool]) {
+          const key = l.toLowerCase().replace(/[^a-z0-9{}]/g, '');
+          if (seen.has(key) || !cased(l) || /[^\x20-\x7e]/.test(l) || l.replace(/\{\w+\}/g, 'YELLOW').length > 28) return `${id}: ${l}`;
+          seen.add(key);
+        }
+      }
+      if (!cased(PANIC[id]) || PANIC[id].length > (LIMITS[id] || LIMITS.default)) return `${id}: ${PANIC[id]}`;
+    }
+    return true;
+  }],
+  ['Escape moments: a rescue is a dialogue, the finish waking and the wall breaking are always shown', () => {
+    const ids = CONTESTANTS.map((c) => c.id);
+    const log = [{ type: 'grab', actor: 'teal', tick: 500, x: 100, y: 100 }, { type: 'rescue', actor: 'pink', target: 'teal', tick: 600, x: 100, y: 100 },
+      { type: 'finishWakes', tick: 1500, x: 200, y: 40 }, { type: 'passage', tick: 1980, x: 20, y: 400 },
+      { type: 'dangerDeath', actor: 'red', attack: 'grab', tick: 1100, x: 90, y: 200 }, { type: 'dangerDeath', actor: 'blue', attack: 'checkmate', tick: 3000, x: 90, y: 200 },
+      { type: 'finish', actor: 'pink', tick: 4200, x: 5, y: 700, place: 1 }, { type: 'vanLeaves', tick: 4680, x: 5, y: 700 }].sort((a, b) => a.tick - b.tick);
+    const result = { seed: 'VAN', endTick: 4872, log, contestants: ids.map((id) => ({ id })) };
+    const moments = planLastWords(result, 'first');
+    const rescue = moments.find((m) => m.kind === 'rescue'), scenes = moments.filter((m) => m.kind === 'scene').map((m) => m.scene).join();
+    if (!rescue || rescue.id !== 'teal' || rescue.by !== 'pink' || !rescue.cry) return 'no rescue';
+    if (scenes !== 'wake,way') return `scenes ${scenes}`;
+    const has = (id, pool) => moments.some((m) => m.kind === 'death' && m.id === id && ESCAPE[id][pool].includes(m.text));
+    if (!has('red', 'held') || !has('blue', 'checker')) return 'last words of another death';
+    for (const m of moments.filter((x) => x.kind === 'rescue')) {
+      let t = 0; const read = {};
+      for (let i = 0; i < m.clock.costs.length; i++) { const cost = m.clock.costs[i]; for (const b of shotAt(m, m.start + i, 0).bubbles) if (b.age >= 0 && b.age < b.dur) read[b.key] = (read[b.key] || 0) + cost; t += cost; }
+      for (const [key, text] of [['cry', m.cry], ['saved', m.text], ['answer', m.answer]]) if (!(read[key] >= readTime(text) - 0.05)) return `${key}: ${read[key]} s for "${text}"`;
+      if (t > 5) return `rescue takes ${t} s`;
+    }
+    const talks = planTalks(result, moments, { finish: log.find((e) => e.type === 'finish'), memory: { escaped: ['pink'] } });
+    for (const id of ['escape-wake', 'escape-way', 'escape-board', 'escape-left']) if (!talks.some((k) => k.id === id)) return `no ${id}`;
+    const sorted = [...talks].sort((a, b) => a.start - b.start);
+    for (let i = 1; i < sorted.length; i++) if (sorted[i].start < sorted[i - 1].end) return `${sorted[i].id} over ${sorted[i - 1].id}`;
+    for (const k of talks) for (const m of moments) if (k.start < m.end * DT && k.end > m.start * DT) return `${k.id} during ${m.kind}`;
+    return memoryTalks({ escaped: ['pink'] }, ids, 'VAN')[0]?.id.startsWith('van-pink-') || 'the van is forgotten';
   }],
   ['Talks: every script is short, in character and never speaks for an unknown racer', () => {
     const ids = CONTESTANTS.map((c) => c.id);

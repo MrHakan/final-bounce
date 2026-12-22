@@ -4,7 +4,8 @@
 import { DT } from '../config/presets.js';
 import { personaById } from '../config/personas.js';
 import { TALKS, MEMORY, TURNS } from '../config/talks.js';
-import { wordCount } from './LastWords.js';
+import { PANIC } from '../config/escape.js';
+import { wordCount, chooseEscape } from './LastWords.js';
 import { hashSeed } from './RNG.js';
 
 const HOOK_END = 2.8;      // s: the opening title is gone
@@ -46,6 +47,11 @@ export function memoryTalks(memory, ids, seed) {
     out.push({ id, when: 'memory', lines });
   };
   const other = (not, key) => ids.filter((id) => id !== not).sort((x, y) => unit(`${seed}/${key}/${x}`) - unit(`${seed}/${key}/${y}`))[0];
+  const away = (memory.escaped || []).filter((id) => ids.includes(id));
+  if (away.length) {
+    const first = away[Math.floor(unit(`${seed}/van`) * away.length)];
+    add('van', first, other(first, 'van'));
+  }
   for (const { by, of } of memory.cuts || []) add('grudge', of, by);
   if (memory.streak) add('streak', other(memory.streak.id, 'streak'), memory.streak.id, memory.streak.n);
   if (memory.champion) add('crown', other(memory.champion, 'crown'), memory.champion);
@@ -124,9 +130,19 @@ export function planTalks(result, moments, { finish = null, memory = null } = {}
     return options.sort((a, b) => b.rank - a.rank)[0] || null;
   };
 
+  // The rare race: from the moment the finish wakes up, nobody has small talk left.
+  const at = (type) => { const e = log.find((f) => f.type === type); return e ? e.tick * DT : null; };
+  const wakes = at('finishWakes');
+  const shout = (id, name, text, start, stop) => {
+    const dur = Math.min(talkTime(text), stop - start);
+    if (dur >= 1.2) talks.push({ id: name, start, end: start + dur, lines: [{ id, text, at: start, dur, type: Math.min(dur * 0.45, 0.12 + text.length / 48) }] });
+    return start + dur;
+  };
+  const speaker = (key, t, not = []) => ids.filter((id) => gone.get(id) > t && !not.includes(id)).sort((x, y) => unit(`${seed}/${key}/${x}`) - unit(`${seed}/${key}/${y}`))[0];
+
   let from = HOOK_END, after = false;
   for (const m of [...moments, null]) {
-    const to = m ? m.start * DT - BEFORE_MOMENT : end;
+    const to = Math.min(m ? m.start * DT - BEFORE_MOMENT : end, wakes ?? Infinity);
     while (talks.length < limit && to - from > 3) {
       const talk = pick(from, Math.min(to, end), after);
       if (!talk) break;
@@ -136,6 +152,21 @@ export function planTalks(result, moments, { finish = null, memory = null } = {}
       from = talk.end + BETWEEN;
     }
     if (m) { from = m.end * DT + AFTER_MOMENT; after = true; }
+  }
+  if (wakes) {
+    const wake = moments.find((m) => m.scene === 'wake'), way = moments.find((m) => m.scene === 'way');
+    const open = way ? way.start * DT - 0.1 : at('passage') ?? end, start = wake ? wake.end * DT + 0.15 : wakes + 0.5;
+    const next = (t) => (moments.find((m) => m.start * DT >= t)?.start ?? Infinity) * DT - 0.1;
+    const a = speaker('panic', open), long = a && talkTime(PANIC[a]) <= open - start;
+    if (a) shout(a, 'escape-wake', long ? PANIC[a] : chooseEscape(seed, 0, a, 'wake'), start, open);
+    const seen = way ? way.end * DT + 0.15 : open + 0.5, b = speaker('way', seen + 2, [a]);
+    if (b) shout(b, 'escape-way', chooseEscape(seed, 0, b, 'way'), seen, Math.min(end, next(seen)));
+    const leaves = at('vanLeaves');
+    if (finish && leaves) {
+      const on = shout(finish.actor, 'escape-board', chooseEscape(seed, 0, finish.actor, 'board'), finish.tick * DT + 0.5, result.endTick * DT);
+      const c = ids.find((id) => gone.get(id) === Infinity); // still there when it drives off
+      if (c) shout(c, 'escape-left', chooseEscape(seed, 0, c, 'left'), Math.max(on + 0.2, leaves), result.endTick * DT);
+    }
   }
   return talks;
 }
