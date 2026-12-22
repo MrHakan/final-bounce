@@ -9,6 +9,7 @@ import { Weapon } from '../entities/Weapon.js';
 import { FinishZone } from '../entities/FinishZone.js';
 import { DangerZone } from '../entities/DangerZone.js';
 import { Hunter } from '../entities/Hunter.js';
+import { pullBack, stepSpit, stepGrab, rescue, finishGrab } from '../entities/Arsenal.js';
 import { SpatialGrid } from '../physics/SpatialGrid.js';
 import { circleRect, circleCircle, contact } from '../physics/Collision.js';
 
@@ -20,7 +21,7 @@ const CRUSH = 0.25;
 const STALL_BIAS = 0.7;
 
 const MAJOR = new Set(['weaponPickup', 'kill', 'dangerDeath', 'nearMiss', 'surgeTell', 'surge', 'surgeEscape',
-  'attackTell', 'attack', 'attackEscape', 'parry',
+  'attackTell', 'attack', 'attackEscape', 'parry', 'grab', 'rescue', 'spitBounce', 'spitHit', 'spitPop',
   'barrierBreak', 'finalBreak', 'finish', 'leadChange', 'weaponBreak', 'weaponLost', 'antiStuck', 'orphan', 'raceEnd']);
 
 export class Simulation {
@@ -43,7 +44,7 @@ export class Simulation {
     this.weapon = level.weapon ? new Weapon(level.weapon.x, level.weapon.y, this.params.weaponKills) : null;
     this.finish = new FinishZone(level.finish);
     this.hunter = this.params.danger.mode === 'hunter';
-    this.danger = this.hunter ? new Hunter(level, this.contestants) : new DangerZone(this.params.danger, this.field);
+    this.danger = this.hunter ? new Hunter(level, this.contestants, this.grid) : new DangerZone(this.params.danger, this.field);
 
     this.events = [];   // events produced by the latest step (drained by the caller)
     this.log = [];      // highlight timeline of the whole race
@@ -99,7 +100,7 @@ export class Simulation {
     if (phase !== dz.phase && this.hunter) {
       if (dz.phase === 'tell') this.emit('attackTell', dz.event);
       if (dz.phase === 'strike') this.emit('attack', dz.event);
-      if (phase === 'strike') {
+      if (phase === 'strike' && dz.spec.lethal !== false) {
         for (const c of cs) if (c.active && dz.threatened.has(c.id) && !dz.arrival.has(this.field.idxAt(c.x, c.y))) {
           this.emit('attackEscape', { ...dz.event, actor: c.id });
         }
@@ -112,10 +113,12 @@ export class Simulation {
     for (let k = 0; k < n; k++) {
       const c = cs[(k + this.tick) % n];
       c.px = c.x; c.py = c.y;
-      if (!c.alive || c.finished) continue;
+      if (!c.active || dz.held?.id === c.id) continue;
       this.move(c);
     }
 
+    if (dz.spec?.id === 'spit') stepSpit(this);
+    if (dz.spec?.id === 'grab') stepGrab(this);
     this.interactions();
     this.pickups();
 
@@ -123,9 +126,11 @@ export class Simulation {
       const c = cs[(k + this.tick) % n];
       if (!c.active) continue;
       this.updateProgress(c);
+      if (dz.held?.id === c.id) continue;
       if (this.finish.contains(c.x, c.y)) { this.onFinish(c); continue; }
       this.checkDanger(c);
     }
+    if (dz.held) finishGrab(this);
 
     if (this.tick % 60 === 0) this.antiStuck();
     if (this.tick % 15 === 0) this.trackLeader();
@@ -141,7 +146,9 @@ export class Simulation {
     const f = this.field;
     const fi = f.idxAt(c.x, c.y);
     const fx = f.flowX[fi], fy = f.flowY[fi];
-    if (this.params.pull > 0 && (fx !== 0 || fy !== 0) && !this.inStall(c)) {
+    if (this.danger.phase === 'strike' && this.danger.spec.id === 'undertow' && this.danger.arrival.has(fi)) {
+      pullBack(this.danger, c, fi);
+    } else if (this.params.pull > 0 && (fx !== 0 || fy !== 0) && !this.inStall(c)) {
       const vl = Math.hypot(c.vx, c.vy) || 1;
       const dot = (c.vx * fx + c.vy * fy) / vl;
       if (dot < -0.2) {
@@ -273,6 +280,8 @@ export class Simulation {
   // Course-biased ricochet: after a bounce the outgoing direction is blended
   // toward the local course direction. Motion between bounces stays straight.
   bounceBias(c) {
+    const dz = this.danger;
+    if (dz.phase === 'strike' && dz.spec.id === 'undertow' && dz.arrival.has(this.field.idxAt(c.x, c.y))) return;
     if (this.inStall(c)) { this.stallBias(c); return; }
     const b = this.params.bounceBias;
     if (b <= 0) return;
@@ -312,7 +321,12 @@ export class Simulation {
         const b = cs[j];
         if (!b.active || !a.active) continue;
         if (!circleCircle(a.x, a.y, a.r, b.x, b.y, b.r)) continue;
-        const protectedTick = this.hunter && (this.danger.locked || this.danger.phase === 'tell');
+        const dz = this.danger;
+        if (dz.held && (a.id === dz.held.id || b.id === dz.held.id)) {
+          if (a.id === dz.held.id) rescue(this, a, b);
+          else rescue(this, b, a);
+        }
+        const protectedTick = this.hunter && (dz.locked || dz.phase === 'tell' || this.tick < a.safeUntil || this.tick < b.safeUntil);
         if (a.hasWeapon !== b.hasWeapon && !protectedTick) {
           const killer = a.hasWeapon ? a : b, victim = a.hasWeapon ? b : a;
           this.kill(victim, 'kill', killer);
@@ -394,17 +408,13 @@ export class Simulation {
         this.kill(c, 'danger', null); return;
       }
     }
-    if (this.hunter && (dz.phase === 'tell' || dz.phase === 'strike')) {
+    if (this.hunter && (dz.phase === 'tell' || dz.phase === 'strike') && dz.spec.lethal !== false && dz.spec.id !== 'grab') {
       const arrival = dz.arrival.get(f.idxAt(c.x, c.y));
       if (arrival !== undefined) {
         dz.threatened.add(c.id);
         if (dz.phase === 'strike' && arrival <= dz.sweep && (this.secondDeadline !== null || this.activeCount > 1)) {
-          if (c.id === 'ivory' && dz.tryParry(this.tick)) {
-            this.emit('parry', { actor: c.id, attack: dz.spec.id, x: c.x, y: c.y });
-            return;
-          }
-          c.deathAttack = dz.spec.id;
-          this.kill(c, 'danger', null); return;
+          this.strikeRacer(c);
+          return;
         }
       }
     }
@@ -417,6 +427,16 @@ export class Simulation {
       c.lastNearMiss = this.time;
       this.emit('nearMiss', { actor: c.id, gap, x: c.x, y: c.y });
     }
+  }
+
+  strikeRacer(c) {
+    const dz = this.danger;
+    if (c.id === 'ivory' && dz.tryParry(this.tick)) {
+      this.emit('parry', { actor: c.id, attack: dz.spec.id, x: c.x, y: c.y });
+      return;
+    }
+    c.deathAttack = dz.spec.id;
+    this.kill(c, 'danger', null);
   }
 
   kill(c, cause, killer) {
@@ -474,7 +494,7 @@ export class Simulation {
 
   antiStuck() {
     for (const c of this.contestants) {
-      if (!c.active) continue;
+      if (!c.active || this.danger.held?.id === c.id) continue;
       const ring = c.stuckRing;
       ring[c.stuckHead * 2] = c.x; ring[c.stuckHead * 2 + 1] = c.y;
       c.stuckHead = (c.stuckHead + 1) % 8;

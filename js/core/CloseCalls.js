@@ -79,6 +79,10 @@ export function findCloseCalls(result, level, maxGap = CLOSE_GAP) {
     const blunt = sim.hunter && (dz.locked || dz.phase === 'tell');
     for (const c of sim.contestants) {
       if (blunt && c.active && holder && c !== holder) continue;
+      if (holder && (dz.held?.id === holder.id || dz.held?.id === c.id || sim.tick < c.safeUntil || sim.tick < holder.safeUntil)) {
+        brush[c.id] = null;
+        continue;
+      }
       const e = brush[c.id];
       if (!c.active || !holder || c === holder) {
         // Cut down (or the blade gone mid-brush): not an escape.

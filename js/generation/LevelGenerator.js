@@ -309,6 +309,8 @@ export function configKey(cfg) {
 // best rejected one when every attempt fails, flagged as such).
 export function generateLevel(seed, cfgIn, opts = {}) {
   const cfg = resolveRaceConfig('medium', cfgIn);
+  // Saved race configs, like old seeded links, predate the extra attacks.
+  if (cfgIn && cfgIn.arsenal == null) cfg.arsenal = false;
   const maxAttempts = opts.maxAttempts || 14;
   const rejected = [];
   let best = null;

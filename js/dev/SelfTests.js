@@ -67,6 +67,21 @@ function fingerprint(level) {
 
 function runFor(sim, seconds) { const n = Math.round(seconds / DT); for (let i = 0; i < n && !sim.ended; i++) sim.step(); return sim; }
 
+// Let the first post-opening roll choose an attack in a flat, quiet room.
+function hunterRoom(seed, options = {}) {
+  const level = makeArena({ spawns: [spawn('ivory', 100, 70, 0, 1), spawn('blue', 225, 70, 0, 1),
+    spawn('green', 190, 190, 0, 1)], ...options });
+  level.seed = seed;
+  level.params.danger.mode = 'hunter';
+  level.config.arsenal = true;
+  const sim = new Simulation(level);
+  sim.danger.dist = 61;
+  sim.danger.opened = -3 * SIM_HZ;
+  sim.step(); // sample gaps
+  sim.step(); // tell
+  return sim;
+}
+
 export const TESTS = [
   ['lead changes break quiet stretches and sustained inactivity costs points', () => {
     const cfg = resolveRaceConfig('expedition');
@@ -147,6 +162,36 @@ export const TESTS = [
       const cfg = read(link), q = new URLSearchParams(link);
       if (cfg.decideSecond !== decideSecond || cfg.ivoryParry !== ivoryParry || link.includes('parryChance') ||
           (decideSecond && q.get('s2') !== '1') || (ivoryParry && q.get('ip') !== '1')) return link;
+    }
+    return true;
+  }],
+  ['Arsenal: new links opt in, old links and saved configs replay 7262315', () => {
+    const fresh = resolveRaceConfig('medium', { racers: 8 });
+    if (!fresh.arsenal) return 'new races missing arsenal';
+    for (const arsenal of [true, false]) {
+      const query = buildQuery('SHARE', 'medium', { ...fresh, arsenal });
+      if (parseQuery(query).overrides.arsenal !== arsenal || (arsenal && !query.includes('ar=1'))) return query;
+    }
+    const league = 'n=8&p=2&s2=1&ip=1';
+    for (const [seed, keys, ...expected] of [
+      ['S1D1-59', league, 'orange', 5118, ['orange', 'teal'], [2602, null, 3791, null, 2258, 4575, 3399, 3201]],
+      ['S1D2-01', league, 'green', 4911, ['green', 'yellow'], [1759, 4155, 3220, null, 3595, null, 4162, 2542]],
+      ['S1D3-10', league, 'blue', 4724, ['blue', 'yellow'], [3998, 4009, 4618, 3056, null, null, null, null]],
+      ['S1D4-35', league, 'pink', 4869, ['pink'], [4072, 2728, 4797, 4642, 2061, null, 3374, 1624]],
+      ['S1D5-09', league, 'yellow', 5192, ['yellow', 'red'], [null, 4559, null, 3091, null, 3923, null, null]],
+      ['S1D6-20', league, 'orange', 2951, ['orange', 'ivory', 'yellow'], [null, null, 2413, null, 1755, 2396, null, null]],
+      ['ARS-OLD', 'p=2', 'red', 3731, ['red'], [2301, null, 2957, 1836]],
+      ['ALIVE', 'p=1', 'green', 4602, ['green'], [null, 2329, null, 3092]],
+      ['CLASSIC', '', 'green', 4309, ['green', 'blue'], [null, null, null, 3029]],
+    ]) {
+      const { preset, overrides } = parseQuery(`?seed=${seed}&preset=medium&${keys}`);
+      const cfg = resolveRaceConfig(preset, overrides);
+      if (cfg.arsenal !== false) return `old link opted in: ${seed}`;
+      const r = generateLevel(seed, cfg).result;
+      const deaths = r.contestants.map((c) => c.alive ? null : Math.round(c.deathTime * SIM_HZ));
+      if (JSON.stringify([r.winner, r.endTick, r.finishOrder, deaths]) !== JSON.stringify(expected)) return seed;
+      delete cfg.arsenal;
+      if (buildQuery(seed, preset, cfg).includes('ar=1') || generateLevel(seed, cfg).level.config.arsenal) return `saved config: ${seed}`;
     }
     return true;
   }],
@@ -413,7 +458,7 @@ export const TESTS = [
   }],
   ['Last words: synthetic parry triggers Ivory slap moment without changing the race', () => {
     const game = new Game({ getContext: () => null }, new EventBus());
-    const cfg = resolveRaceConfig('medium', { purple: 'hunter', racers: 8 });
+    const cfg = resolveRaceConfig('medium', { purple: 'hunter', racers: 8, arsenal: false });
     const gen = generateLevel('NBDN3G', cfg);
     const ivoryDeath = gen.result.log.find((e) => e.type === 'dangerDeath' && e.actor === 'ivory');
     if (!ivoryDeath) return 'fixture missing ivory strike';
@@ -849,6 +894,130 @@ export const TESTS = [
         return `parry replay changed at ${fps} fps`;
     }
     return true;
+  }],
+  ['Arsenal: Undertow pulls back without killing or crediting an escape', () => {
+    const sim = hunterRoom('ROOM0'), dz = sim.danger;
+    if (dz.spec?.id !== 'undertow' || dz.spec.lethal !== false || !dz.arrival.size) return 'missing current';
+    const front = dz.dist;
+    for (const [i, strength] of dz.arrival) {
+      const gap = sim.field.danger[i] - front;
+      if (gap < 24 || gap > dz.spec.range || strength < 0 || strength > 1) return 'bad current tile';
+    }
+    while (dz.phase === 'tell') sim.step();
+    const c = sim.contestants.find((r) => r.active && dz.arrival.has(sim.field.idxAt(r.x, r.y)));
+    if (!c) return 'nobody in current';
+    const i = sim.field.idxAt(c.x, c.y), x = sim.field.pushX[i], y = sim.field.pushY[i];
+    c.vx = -y * c.speed; c.vy = x * c.speed;
+    sim.move(c);
+    if (c.vx * x + c.vy * y >= 0) return 'did not pull toward purple';
+    while (dz.phase === 'strike') {
+      if (dz.dist !== front) return 'moving front';
+      sim.step();
+    }
+    return !sim.log.some((e) => e.attack === 'undertow' && ['dangerDeath', 'attackEscape'].includes(e.type)) || 'lethal current';
+  }],
+  ['Arsenal: fixed Spitball, elastic hit and short-lived splat', () => {
+    const sim = hunterRoom('ROOM5'), dz = sim.danger;
+    if (dz.spec?.id !== 'spit' || dz.spec.lethal !== false || dz.arrival.size || !dz.aim || dz.ball !== null) return 'missing aim';
+    const { dx, dy, path } = dz.aim;
+    if (Math.abs(Math.hypot(dx, dy) - 1) > 1e-6 || !path.length) return 'missing trajectory';
+    const aim = JSON.stringify(dz.aim), c = sim.contestants[0];
+    c.vx = -dx; c.vy = -dy;
+    runFor(sim, dz.spec.tell);
+    if (JSON.stringify(dz.aim) !== aim || dz.ball?.born !== sim.tick) return 'retargeted';
+    runFor(sim, 0.15);
+    const hits = sim.log.filter((e) => e.type === 'spitHit');
+    if (hits.length !== 1 || hits[0].actor !== c.id || dz.ball?.pop !== hits[0].tick || c.vx * dx + c.vy * dy <= 0 ||
+        Math.abs(Math.hypot(c.vx, c.vy) - c.speed) > 1e-6) return 'bad hit';
+    runFor(sim, 0.4);
+    return (dz.ball === null && sim.aliveCount === 3 && sim.log.filter((e) => e.type === 'spitPop').length === 1 &&
+      !sim.log.some((e) => e.type === 'attackEscape')) || 'lingering or lethal ball';
+  }],
+  ['Arsenal: Spitball bounces off closed bricks, bumpers and hall walls', () => {
+    for (const options of [{ barriers: [makeBarrier(250, 205, 10, 280, null)] },
+      { bumpers: [{ x: 250, y: 270, r: 22 }] }, {}]) {
+      const sim = hunterRoom('ROOM5', options), dz = sim.danger, hall = sim.level.route[0];
+      if (!dz.aim) return 'no trajectory';
+      const predicted = dz.aim.path;
+      for (const c of sim.contestants) c.y = 420;
+      let bounces = 0;
+      for (let i = 0; i < 3 * SIM_HZ; i++) {
+        sim.step();
+        const b = dz.ball;
+        if (!b) continue;
+        if (b.r !== 12 || b.x < hall.x + b.r || b.y < hall.y + b.r ||
+            b.x > hall.x + hall.w - b.r || b.y > hall.y + hall.h - b.r) return 'left hall';
+        for (const e of sim.events) if (e.type === 'spitBounce') {
+          const p = predicted[bounces++];
+          if (!p || p.x !== e.x || p.y !== e.y || bounces > 3) return 'wrong bounce';
+          if (bounces === 1 && options.barriers && e.x > 238) return 'crossed brick';
+          if (bounces === 1 && options.bumpers && e.x >= 250) return 'crossed bumper';
+        }
+        if (b.pop !== null) break;
+      }
+      if (!bounces || !dz.ball?.pop || sim.barriers.some((b) => !b.alive)) return 'no bounce or bad pop';
+    }
+    return true;
+  }],
+  ['Arsenal: Grab holds on contact, drags, parries or releases the last racer', () => {
+    for (const outcome of ['drag', 'parry', 'last']) {
+      const sim = hunterRoom('ROOM11'), dz = sim.danger, c = sim.contestants[0];
+      const pad = dz.pad, front = dz.dist;
+      if (dz.spec?.id !== 'grab' || !pad || !dz.arrival.has(sim.field.idxAt(pad.x, pad.y))) return 'missing pad';
+      const gap = sim.field.dangerAt(pad.x, pad.y) - front;
+      if (gap < 24 || gap > 72) return 'pad out of reach';
+      const { x, y } = pad;
+      c.x = x; c.y = y;
+      runFor(sim, dz.spec.tell);
+      const held = dz.held, caught = sim.log.find((e) => e.type === 'grab');
+      if (dz.phase !== 'hold' || held?.id !== c.id || held.since !== sim.tick || caught?.actor !== c.id ||
+          dz.pad.x !== x || dz.pad.y !== y || held.until - held.since !== Math.round(dz.spec.hold * SIM_HZ)) return 'bad capture';
+      sim.level.config.ivoryParry = true;
+      sim.level.config.parryChance = outcome === 'parry' ? 1 : 0;
+      if (outcome === 'last') for (const other of sim.contestants.slice(1)) sim.kill(other, 'danger', null);
+      while (sim.tick < held.until - 1) {
+        sim.step();
+        if (outcome !== 'last' && (c.x !== caught.x || c.y !== caught.y || dz.dist !== front || !c.alive)) return 'moved while held';
+      }
+      sim.step();
+      if (dz.held || c.alive === (outcome === 'drag') || sim.log.some((e) => e.type === 'attackEscape')) return outcome;
+      if (outcome === 'drag' && (c.deathAttack !== 'grab' || !sim.log.some((e) => e.attack === 'grab' && e.type === 'dangerDeath'))) return 'untagged drag';
+      if (outcome === 'parry' && !sim.log.some((e) => e.attack === 'grab' && e.type === 'parry' && e.tick === held.until)) return 'no parry';
+    }
+    return true;
+  }],
+  ['Arsenal: rescue precedes blade cuts and protects both racers for 0.2 s', () => {
+    for (const armed of [0, 1]) {
+      const sim = hunterRoom('ROOM11'), dz = sim.danger, [a, b] = sim.contestants;
+      if (!dz.pad) return 'no grab';
+      a.x = dz.pad.x; a.y = dz.pad.y;
+      runFor(sim, dz.spec.tell + 0.25);
+      if (!dz.held) return 'not held';
+      const until = dz.held.until;
+      sim.contestants[armed].hasWeapon = true;
+      const touch = () => { b.x = a.x + 11; b.y = a.y; sim.step(); };
+      touch();
+      const e = sim.log.find((e) => e.type === 'rescue');
+      if (e?.actor !== b.id || e.target !== a.id || Math.abs(e.left - (until - sim.tick) * DT) > 1e-6 ||
+          dz.held || dz.freed?.id !== a.id || dz.freed.by !== b.id || dz.freed.tick !== sim.tick) return 'missing rescue';
+      while (sim.tick < e.tick + 0.2 * SIM_HZ - 1) touch();
+      if (sim.aliveCount !== 3 || sim.log.some((e) => e.type === 'attackEscape')) return 'bad immunity or false escape';
+      touch();
+      if (sim.aliveCount !== 2) return 'blade stayed blunt';
+    }
+    return true;
+  }],
+  ['Arsenal: score contacts, especially rescues, not casts or bounces', () => {
+    const cfg = resolveRaceConfig('medium');
+    const { level, result } = generateLevel('SCORE', cfg);
+    const score = (type) => evaluateRace({ ...result, duration: 10, log: [{ type, time: 5 }] }, level, cfg);
+    const quiet = score('attack');
+    if (quiet.score !== score('spitBounce').score) return 'free points for a wall hit';
+    for (const type of ['grab', 'spitHit', 'rescue']) {
+      const beat = score(type);
+      if (beat.penalties.deadAir || beat.parts.tension <= quiet.parts.tension) return type;
+    }
+    return score('rescue').score > score('grab').score || 'rescue not a highlight';
   }],
   ['Hunter rewards rarer escapes and kills, not warnings', () => {
     const cfg = resolveRaceConfig('medium');

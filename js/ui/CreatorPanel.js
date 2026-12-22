@@ -23,6 +23,7 @@ const CFG_FIELDS = {
   mapLength: ['cfgMapLength', 'select'],
   finalHp: ['cfgFinalHp', 'number'],
   purple: ['cfgPurple', 'select'],
+  arsenal: ['cfgArsenal', 'buttons'],
   dangerSpeed: ['cfgDangerSpeed', 'range'],
   contestantSpeed: ['cfgContestantSpeed', 'range'],
   coursePull: ['cfgCoursePull', 'range'],
