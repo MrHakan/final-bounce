@@ -2204,7 +2204,9 @@ export class Renderer {
     const { sim, view, pres } = frame;
     if (sim && view.hud) this.drawHudStrip(sim, view.champion);
     // The leader camera can leave the whole front off screen, even in a tell.
-    const dz = sim?.danger;
+    // The finish shows its own attacks here once it is awake, in its own colours.
+    const checker = sim?.escape?.checker, finish = !!checker?.spec && (checker.phase === 'tell' || checker.phase === 'strike');
+    const dz = finish ? checker : sim?.danger;
     if (dz && !sim.ended && (dz.phase === 'tell' || dz.phase === 'surge' || dz.phase === 'strike')) {
       const { ctx } = this;
       const isStrike = dz.phase === 'strike' || dz.phase === 'surge';
@@ -2213,6 +2215,7 @@ export class Renderer {
       const tierColor = TIER_COLOR[tier];
       const rank = TIER_RANK[tier] || 0;
       const hot = charge >= 0.67 || isStrike;
+      const [back, fill, crest] = finish ? [PALETTE.void, PALETTE.checkB, PALETTE.checkA] : [PALETTE.purple, PALETTE.purpleEdge, PALETTE.purpleCrest];
       const x = VIEW_W / 2;
       const half = dz.spec ? 80 : 48;
       const top = 39, h = 24;
@@ -2220,20 +2223,20 @@ export class Renderer {
       // Crisp dark backing frame so the pill lifts cleanly off the void HUD strip.
       ctx.fillStyle = PALETTE.ink;
       ctx.fillRect(x - half - 1, top - 1, half * 2 + 2, h + 2);
-      ctx.fillStyle = PALETTE.purple;
+      ctx.fillStyle = back;
       ctx.fillRect(x - half, top, half * 2, h);
 
       // Charge fill (advances during tell; locks solid and bright during strike).
       const fillW = Math.round(half * 2 * charge);
-      ctx.fillStyle = isStrike ? PALETTE.purpleEdge : PALETTE.purpleEdge;
+      ctx.fillStyle = fill;
       ctx.fillRect(x - half, top, fillW, h);
       if (!isStrike && fillW > 2 && fillW < half * 2) {
-        ctx.fillStyle = hot ? tierColor : PALETTE.purpleCrest;
+        ctx.fillStyle = hot ? tierColor : crest;
         ctx.fillRect(x - half + fillW - 2, top, 2, h);
       }
 
       // Rarity framing: subtle bottom bar on common/uncommon, full crisp border on rare+.
-      ctx.fillStyle = hot ? tierColor : PALETTE.purpleCrest;
+      ctx.fillStyle = hot ? tierColor : crest;
       ctx.fillRect(x - half, top + h - 2, half * 2, 2);
       if (rank >= 2 || isStrike) {
         const frameCol = isStrike && dz.sweep < 0.22 ? PALETTE.wall : tierColor;
@@ -2247,7 +2250,7 @@ export class Renderer {
       for (let i = 0; i < 3; i++) {
         const lit = isStrike || charge >= i / 3;
         if (!lit) ctx.globalAlpha = 0.32;
-        ctx.fillStyle = !lit ? PALETTE.purpleCrest : hot ? tierColor : PALETTE.wall;
+        ctx.fillStyle = !lit ? crest : hot ? tierColor : PALETTE.wall;
         for (const side of [-1, 1]) ctx.fillRect(x + side * (half - 9 - i * 6) - 2, top + 8, 4, 8);
         if (!lit) ctx.globalAlpha = 1;
       }
