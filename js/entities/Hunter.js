@@ -3,6 +3,7 @@
 import { SIM_HZ } from '../config/presets.js';
 import { RNG } from '../core/RNG.js';
 import { DangerZone } from './DangerZone.js';
+import { arsenalTable, rollArsenal, currentTiles, aimSpit, markPad } from './Arsenal.js';
 
 const IVORY_PARRY_CHANCE = 0.005; // 0.5% per lethal strike on Ivory (Hakan); about once every 1-2 months of daily heats
 
@@ -13,6 +14,8 @@ export const ATTACKS = [
   { id: 'wave', name: 'Tidal wave', tier: 'epic', weight: 4, tell: 1.2, strike: 0.5, cooldown: 8, range: 108 },
   { id: 'eruption', name: 'Eruption', tier: 'legendary', weight: 1, tell: 1.4, strike: 0.65, cooldown: 10, range: 72 },
 ];
+
+const ARSENAL = arsenalTable(ATTACKS);
 
 export function rollAttack(rng, early, spent) {
   const choices = ATTACKS.slice(0, early ? 2 : spent ? 4 : 5);
@@ -84,8 +87,10 @@ function mark(level, front, spec, target, pack) {
 }
 
 export class Hunter extends DangerZone {
-  constructor(level, racers) {
+  constructor(level, racers, grid) {
     super(level.params.danger, level.field);
+    this.grid = grid;
+    this.aim = this.ball = this.pad = this.held = this.freed = null;
     this.level = level;
     this.racers = racers;
     this.rng = new RNG(`${level.seed}#${level.attempt}/hunter`);
@@ -108,22 +113,37 @@ export class Hunter extends DangerZone {
       this.target = rear;
       if (!canHunt || tick < this.ready || rear.dangerGap < 24 || rear.dangerGap > 36 ||
           this.dist + 108 > this.limit) return;
-      const spec = rollAttack(this.rng, tick - this.opened < 3 * SIM_HZ, this.spent);
+      const early = tick - this.opened < 3 * SIM_HZ;
       const pack = this.racers.filter((c) => c.active).sort((a, b) => a.courseDist - b.courseDist);
-      this.arrival = mark(this.level, this.dist, spec, rear, pack);
-      if (!this.arrival.size) return;
+      const spec = this.level.config.arsenal && !early ? rollArsenal(this.rng, ARSENAL, this.spent, pack.length)
+        : rollAttack(this.rng, early, this.spent);
+      if (spec.id === 'spit') {
+        this.aim = aimSpit(this, rear);
+        if (!this.aim) return;
+        this.arrival = new Map();
+      } else {
+        if (spec.id === 'grab') this.arrival = markPad(this, rear);
+        else if (spec.id === 'undertow') this.arrival = currentTiles(this);
+        else this.arrival = mark(this.level, this.dist, spec, rear, pack);
+        if (!this.arrival.size) return;
+      }
+      this.freed = null;
       this.spec = spec;
       this.spent ||= spec.id === 'eruption';
       this.start = tick;
       this.ready = tick + spec.cooldown * SIM_HZ;
       this.threatened.clear();
-      const targets = pack.filter((c) => this.arrival.has(this.field.idxAt(c.x, c.y))).map((c) => c.id);
+      // The camera follows the targets. A current holds half the hall: only the racer it pulls hardest counts.
+      const targets = spec.id === 'undertow' ? [rear.id] : pack.filter((c) => this.arrival.has(this.field.idxAt(c.x, c.y))).map((c) => c.id);
       this.event = { attack: spec.id, tier: spec.tier, actor: rear.id, targets, area: [...this.arrival.keys()] };
     }
+    if (this.held) { this.rate = 0; return; }
     const age = tick - this.start;
     const tell = Math.round(this.spec.tell * SIM_HZ), strike = Math.round(this.spec.strike * SIM_HZ);
-    if (age < tell + strike && canHunt && this.cut == null) {
-      this.rate = 0;
+    // Once launched the ball lives independently, even if the pack thins out.
+    const flying = this.ball && this.ball.pop === null;
+    if (age < tell + strike && (canHunt || flying) && this.cut == null) {
+      this.rate = this.spec.id === 'spit' && age >= tell ? this.rate * 0.5 : 0;
       this.phase = age < tell ? 'tell' : 'strike';
       this.charge = Math.min(1, age / tell);
       this.sweep = (age - tell + 1) / strike;
@@ -140,6 +160,7 @@ export class Hunter extends DangerZone {
     } else {
       this.phase = 'chase';
       this.spec = null;
+      this.pad = this.padRect = this.aim = this.hall = null;
       this.cut = null;
     }
   }

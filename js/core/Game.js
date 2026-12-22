@@ -43,6 +43,11 @@ export const EVENT_MAP = {
   attackTell: 'danger:attackTell',
   attack: 'danger:attack',
   attackEscape: 'danger:attackEscape',
+  grab: 'danger:grab',
+  rescue: 'danger:rescue',
+  spitBounce: 'danger:spitBounce',
+  spitHit: 'danger:spitHit',
+  spitPop: 'danger:spitPop',
   parry: 'danger:parry',
   finish: 'contestant:finish',
   leadChange: 'race:leadChange',
@@ -54,11 +59,12 @@ export const EVENT_MAP = {
 export const DODGED = {
   lunge: 'DODGED THE LUNGE', lash: 'DODGED THE LASH', jaws: 'ESCAPED THE JAWS',
   wave: 'OUTRAN THE TIDAL WAVE', eruption: 'SURVIVED THE ERUPTION', surge: 'DODGED THE SURGE',
-  blade: 'DODGED THE BLADE',
+  blade: 'DODGED THE BLADE', grab: 'DODGED THE GRAB',
 };
 
 // What a parry slapped back, after the racer's name.
 export const PARRIED = {
+  grab: 'PARRIED THE GRAB',
   lunge: 'PARRIED THE LUNGE', lash: 'PARRIED THE LASH', jaws: 'PARRIED THE JAWS',
   wave: 'PARRIED THE TIDAL WAVE', eruption: 'PARRIED THE ERUPTION', surge: 'PARRIED THE SURGE',
 };
@@ -361,7 +367,7 @@ export class Game {
     if (this.attackBanner) {
       this.attackBanner.age += dt;
       const sameAttack = atkActive && dz.start === this.attackBanner.start;
-      if (this.moment || this.sim?.ended || (this.attackBanner.age >= this.attackBanner.dur && !sameAttack)) {
+      if (this.moment || this.talkLine || this.sim?.ended || (this.attackBanner.age >= this.attackBanner.dur && !sameAttack)) {
         this.attackBanner = null;
       }
     }
@@ -462,7 +468,7 @@ export class Game {
       this.particles.burst(c.x, c.y, '#ece8df', 5, 60, 0.35, 2);
       this.bus.emit('danger:closeCall', c);
       if (this.view.talk === 'off') {
-        this.callout([[def.name, def.color], [' ' + DODGED[c.attack], '#ece8df']], 1.25, 2);
+        this.callout([[def.name, def.color], [' ' + (DODGED[c.attack] || 'ESCAPED'), '#ece8df']], 1.25, 2);
       }
     }
   }

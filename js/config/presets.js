@@ -76,6 +76,7 @@ export const DIFFICULTIES = {
 export const RACE_DEFAULTS = {
   difficulty: 'normal',
   purple: 'hunter',       // 'hunter' | 'alive' | 'classic'
+  arsenal: true,           // Hunter: Undertow, Spitball and Grab
   dangerSpeed: 1.0,        // multiplier on the purple schedule
   contestantSpeed: 1.0,    // multiplier on base speed
   complexity: 'medium',
@@ -179,5 +180,5 @@ export const URL_KEYS = {
   racers: 'n', difficulty: 'd', purple: 'p', dangerSpeed: 'ds', contestantSpeed: 'cs', complexity: 'cx',
   barrierDensity: 'bd', mapLength: 'ml', weaponEnabled: 'w', weaponKills: 'wk',
   raceMode: 'rm', decideSecond: 's2', ivoryParry: 'ip', coursePull: 'cp', finalHp: 'hp', validateRace: 'v',
-  minDuration: 'dmin', maxDuration: 'dmax',
+  minDuration: 'dmin', maxDuration: 'dmax', arsenal: 'ar',
 };
