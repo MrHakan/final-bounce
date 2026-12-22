@@ -118,7 +118,7 @@ function markCircle(mask, cols, rows, cx, cy, R, value) {
   }
 }
 
-export function buildCourseField(level, radius) {
+export function buildCourseField(level, radius, converge = false) {
   const cols = Math.ceil(level.width / TILE), rows = Math.ceil(level.height / TILE);
   const n = cols * rows;
   const floor = new Uint8Array(n);
@@ -197,9 +197,16 @@ export function buildCourseField(level, radius) {
     }
   }
   if (!sources.length) return { ok: false, reason: 'start room unreachable' };
-  const distS = dijkstra(free, cols, rows, sources);
+  // Two arms drain into one exit. Measure both on the same axis, increasing
+  // toward the van, so Hunter and the push normals work on either arm.
+  const distS = converge ? new Float32Array(n).fill(Infinity) : dijkstra(free, cols, rows, sources);
   let totalLength = 0;
-  for (const i of sources) if (distF[i] > totalLength) totalLength = distF[i];
+  if (converge) {
+    for (const d of distF) if (isFinite(d) && d > totalLength) totalLength = d;
+    for (let i = 0; i < n; i++) if (isFinite(distF[i])) distS[i] = totalLength - distF[i];
+  } else {
+    for (const i of sources) if (distF[i] > totalLength) totalLength = distF[i];
+  }
   // Reachable-area check: count free tiles that the start cannot reach.
   let freeCount = 0, unreachable = 0;
   for (let i = 0; i < n; i++) if (free[i]) { freeCount++; if (!isFinite(distS[i])) unreachable++; }
@@ -308,13 +315,13 @@ export function buildCourseField(level, radius) {
     // gap between a racer and the front changes smoothly as the racer moves (the
     // per-tile array is piecewise constant, which made a racer pushed a few px
     // inside one 4 px tile look "not moved" and get crushed with room to spare).
-    dangerAt(x, y) {
+    dangerAt(x, y, values = danger) {
       const gx = x / TILE - 0.5, gy = y / TILE - 0.5;
       const ix = Math.floor(gx), iy = Math.floor(gy), tx = gx - ix, ty = gy - iy;
-      if (ix < 0 || iy < 0 || ix + 1 >= cols || iy + 1 >= rows) return danger[idxAt(x, y)];
+      if (ix < 0 || iy < 0 || ix + 1 >= cols || iy + 1 >= rows) return values[idxAt(x, y)];
       const i = iy * cols + ix;
-      const a = danger[i], b = danger[i + 1], c = danger[i + cols], d = danger[i + cols + 1];
-      if (!isFinite(a) || !isFinite(b) || !isFinite(c) || !isFinite(d)) return danger[idxAt(x, y)];
+      const a = values[i], b = values[i + 1], c = values[i + cols], d = values[i + cols + 1];
+      if (!isFinite(a) || !isFinite(b) || !isFinite(c) || !isFinite(d)) return values[idxAt(x, y)];
       return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
     },
     progressAt(x, y) {

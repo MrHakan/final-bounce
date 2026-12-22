@@ -130,6 +130,10 @@
             <legend>Ivory parry</legend>
             <div class="seg"><button type="button" value="1">On</button><button type="button" value="0">Off</button></div>
           </fieldset>
+          <fieldset id="cfgEscape" class="rule" title="Standard map, Hunter, First wins. Rare: one seed in twenty.">
+            <legend>Finish wakes up</legend>
+            <div class="seg"><button type="button" value="off">Off</button><button type="button" value="rare">Rare</button><button type="button" value="on">Always</button></div>
+          </fieldset>
           <label>Map complexity
             <select id="cfgComplexity"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
           </label>
@@ -142,6 +146,10 @@
           <label>Purple pursuit
             <select id="cfgPurple"><option value="hunter">Hunter</option><option value="alive">Alive</option><option value="classic">Classic</option></select>
           </label>
+          <fieldset id="cfgArsenal" class="rule" title="Hunter: add Undertow, Spitball and Grab">
+            <legend>New purple attacks</legend>
+            <div class="seg"><button type="button" value="1">On</button><button type="button" value="0">Off</button></div>
+          </fieldset>
           <label>Purple speed <output id="cfgDangerSpeedOut"></output>
             <input id="cfgDangerSpeed" type="range" min="0.5" max="1.6" step="0.05">
           </label>

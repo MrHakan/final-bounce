@@ -1,0 +1,836 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Final Bounce — Escape &amp; Arsenal Art Gallery</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: #111318;
+    color: #ece8df;
+    font: 12px/1.4 "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  }
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 14px;
+    background: #191c23;
+    border-bottom: 1px solid #2d313a;
+  }
+  header h1 {
+    margin: 0;
+    font-size: 13px;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+  }
+  header label { display: inline-flex; align-items: center; gap: 6px; }
+  header input[type="range"] { width: 220px; }
+  header select, header button {
+    background: #232732;
+    color: #ece8df;
+    border: 1px solid #394050;
+    padding: 3px 8px;
+    font: inherit;
+    cursor: pointer;
+  }
+  #grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 12px;
+    align-items: flex-start;
+  }
+  .panel {
+    background: #15171c;
+    border: 1px solid #2d313a;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .panel figcaption {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 8px;
+    background: #1b1f27;
+    border-top: 1px solid #2d313a;
+    font-size: 11px;
+    color: #d6d2c9;
+  }
+  .panel figcaption .phase { color: #80e7a2; font-weight: 700; }
+  .panel canvas { display: block; image-rendering: auto; }
+  body.clean header { display: none; }
+  body.clean #grid { padding: 8px; gap: 8px; }
+  body.phone .panel canvas { width: 172px !important; height: auto !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Arsenal &amp; Escape Art Gallery</h1>
+  <label>t <input id="slider" type="range" min="0" max="1" step="0.005" value="0.5"><span id="tVal">0.50</span></label>
+  <button id="btnPlay">Play</button>
+  <label>Panel
+    <select id="panelSel">
+      <option value="">All (8)</option>
+      <option value="undertow">undertow</option>
+      <option value="spit">spit</option>
+      <option value="grab">grab</option>
+      <option value="checker">checker</option>
+      <option value="checkmate">checkmate</option>
+      <option value="tape">tape</option>
+      <option value="breach">breach</option>
+      <option value="van">van</option>
+    </select>
+  </label>
+  <label><input id="chkPhone" type="checkbox"> Phone 360px preview</label>
+</header>
+<main id="grid"></main>
+
+<script type="module">
+import { generateLevel } from '../js/generation/LevelGenerator.js';
+import { resolveRaceConfig, CONTESTANTS, SIM_HZ, RENDER_SCALE } from '../js/config/presets.js';
+import { TILE } from '../js/generation/CourseField.js';
+import { PALETTE, Renderer } from '../js/rendering/Renderer.js';
+import { drawUndertow, drawSpit, drawGrab } from '../js/rendering/ArsenalArt.js';
+import { drawChecker, drawCheckmate, drawTape, drawBreach, drawVan } from '../js/rendering/EscapeArt.js';
+
+// Build a real level from seed 'ABC123' so tiles, walls, bumpers and course flow are authentic.
+const cfg = resolveRaceConfig('medium', { racers: 6 });
+const gen = generateLevel('ABC123', cfg, { forceTestRun: true });
+const level = gen.level;
+const field = level.field;
+
+// Reusable helper Renderer for drawing authentic floor, walls, and purple flood.
+const dummyCanvas = document.createElement('canvas');
+const baseRenderer = new Renderer(dummyCanvas);
+baseRenderer.setLevel(level);
+
+const h1 = level.route[1]; // ARMORY  (x: 132.5..432.5, y: 387..551, danger 167..457)
+const h2 = level.route[2]; // SCATTER (x: 149.5..432.5, y: 267..387, danger 427..665)
+const h3 = level.route[3]; // SPRINT  (x: 149.5..449.5, y: 210..267, danger 639..882)
+const h4 = level.route[4]; // FINISH  (x: 235.5..449.5, y: 118..210, finish y 124..170)
+
+function makeRacer(id, x, y, vx = 0, vy = -100, alive = true) {
+  const def = CONTESTANTS.find((c) => c.id === id) || CONTESTANTS[0];
+  return {
+    id: def.id, name: def.name, color: def.color, light: def.light, dark: def.dark,
+    x, y, px: x, py: y, vx, vy, size: 12, r: 6, alive, active: alive, finished: false,
+    deathTime: 0, hasWeapon: false,
+  };
+}
+
+// Draw racers identically to Renderer.drawContestants (shadow + 1 px ink + 12x12 colour).
+function drawMockContestants(ctx, racers) {
+  for (const c of racers) {
+    if (!c.alive) continue;
+    const s = c.size;
+    ctx.fillStyle = 'rgba(16,17,20,0.22)';
+    ctx.fillRect(c.x - s / 2 + 0.5, c.y - s / 2 + 1.5, s + 1, s + 1);
+    ctx.fillStyle = PALETTE.ink;
+    ctx.fillRect(c.x - s / 2 - 1, c.y - s / 2 - 1, s + 2, s + 2);
+    ctx.fillStyle = c.color;
+    ctx.fillRect(c.x - s / 2, c.y - s / 2, s, s);
+  }
+}
+
+// Draw standard stepped purple flood for tiles with field.danger[i] < dist.
+function drawPurpleFlood(ctx, dist, vis, band = 6) {
+  const cols = field.cols;
+  const viewTop = Math.max(0, Math.floor(vis.y0 / TILE) - 1);
+  const viewBot = Math.min(field.rows, Math.ceil(vis.y1 / TILE) + 1);
+  const colL = Math.max(0, Math.floor(vis.x0 / TILE) - 1);
+  const colR = Math.min(cols, Math.ceil(vis.x1 / TILE) + 1);
+  const drawRuns = (lo, hi) => {
+    for (let ty = viewTop; ty < viewBot; ty++) {
+      let run = -1;
+      const row = ty * cols;
+      for (let tx = colL; tx <= colR; tx++) {
+        let on = false;
+        if (tx < colR) {
+          const i = row + tx, v = field.danger[i];
+          on = field.floor[i] === 1 && v < hi && v >= lo;
+        }
+        if (on && run < 0) run = tx;
+        else if (!on && run >= 0) {
+          ctx.fillRect(run * TILE, ty * TILE, (tx - run) * TILE, TILE + 0.3);
+          run = -1;
+        }
+      }
+    }
+  };
+  ctx.fillStyle = PALETTE.purple;
+  drawRuns(-Infinity, dist - band);
+  ctx.fillStyle = PALETTE.purpleEdge;
+  drawRuns(dist - band, dist);
+}
+
+// Find a free tile near (targetX, targetY) inside a hall so mock objects sit cleanly on floor.
+function findFreeNear(tx0, ty0, minDanger = -Infinity, maxDanger = Infinity) {
+  let best = { x: tx0, y: ty0 }, bd = Infinity;
+  for (let dy = -36; dy <= 36; dy += 4) for (let dx = -36; dx <= 36; dx += 4) {
+    const x = tx0 + dx, y = ty0 + dy;
+    const i = field.idxAt(x, y);
+    if (!field.free[i]) continue;
+    if (field.danger[i] < minDanger || field.danger[i] > maxDanger) continue;
+    const d = dx * dx + dy * dy;
+    if (d < bd) { bd = d; best = { x, y }; }
+  }
+  return best;
+}
+
+// Precompute realistic mock Maps/Sets from the real ABC123 CourseField!
+// 1) Undertow arrival map in Hall 1 (ARMORY) where flow sweeps cleanly right-up!
+const UNDERTOW_DIST = 260;
+const undertowArrival = new Map();
+for (let i = 0; i < field.floor.length; i++) {
+  if (!field.floor[i]) continue;
+  const gap = field.danger[i] - UNDERTOW_DIST;
+  if (gap >= 0 && gap <= 148) undertowArrival.set(i, gap / 148);
+}
+
+// 2) Spitball mouth + bouncing ricochet path inside Hall 2 (SCATTER).
+const SPIT_DIST = 465;
+const spitMouth = findFreeNear(362, 355, SPIT_DIST - 4, SPIT_DIST + 12);
+const spitPath = [
+  { x: spitMouth.x, y: spitMouth.y },
+  { x: 295, y: 278 },  // top wall bounce 1
+  { x: 224, y: 375 },  // bottom wall bounce 2
+  { x: 162, y: 306 },  // left wall bounce 3 (pop)
+];
+function samplePolyline(pts, u) {
+  const segs = [];
+  let total = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const l = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+    segs.push({ a: pts[i], b: pts[i + 1], l, start: total });
+    total += l;
+  }
+  const target = Math.max(0, Math.min(total, u * total));
+  let bounces = 0;
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (target <= s.start + s.l || i === segs.length - 1) {
+      const f = s.l > 0 ? (target - s.start) / s.l : 0;
+      const ux = (s.b.x - s.a.x) / (s.l || 1), uy = (s.b.y - s.a.y) / (s.l || 1);
+      return {
+        x: s.a.x + (s.b.x - s.a.x) * f,
+        y: s.a.y + (s.b.y - s.a.y) * f,
+        vx: ux * 200, vy: uy * 200,
+        bounces,
+      };
+    }
+    bounces++;
+  }
+  return { x: pts[0].x, y: pts[0].y, vx: -100, vy: -100, bounces: 0 };
+}
+
+// 3) Grab pad in Hall 2 (SCATTER) ~52 course px ahead of purple front.
+const GRAB_DIST = 468;
+const grabSpot = findFreeNear(315, 322, GRAB_DIST + 34, GRAB_DIST + 64);
+const grabArrival = new Map();
+for (let y = grabSpot.y - 14; y <= grabSpot.y + 14; y += TILE) {
+  for (let x = grabSpot.x - 14; x <= grabSpot.x + 14; x += TILE) {
+    const i = field.idxAt(x, y);
+    if (field.floor[i]) grabArrival.set(i, 0);
+  }
+}
+
+// 4) Checkmate board (24 px squares) in Hall 2 (SCATTER).
+const checkmateBoard = { x0: 192, y0: 276, size: 24, dark: new Set(), pale: new Set() };
+for (let i = 0; i < field.floor.length; i++) {
+  if (!field.floor[i]) continue;
+  const tx = i % field.cols, ty = (i / field.cols) | 0;
+  const wx = tx * TILE + 2, wy = ty * TILE + 2;
+  if (wx < 192 || wx >= 360 || wy < 276 || wy >= 372) continue;
+  const gx = Math.floor((wx - checkmateBoard.x0) / 24);
+  const gy = Math.floor((wy - checkmateBoard.y0) / 24);
+  if (((gx + gy) & 1) === 0) checkmateBoard.dark.add(i);
+  else checkmateBoard.pale.add(i);
+}
+
+// 5) Breach mock on Hall 2's right outer wall (x=429.5, w=6, h=64).
+const breachEsc = {
+  side: 1,
+  hall: 2,
+  breach: { x: 429.5, y: 295, w: 6, h: 64 },
+};
+
+// 6) Camper van mock parked on road outside the wing.
+const vanObj = { x: 80, y: 84, w: 96, h: 52, dir: 1 };
+
+// ============================================================================
+// PANEL DEFINITIONS (each renders at real 2.4x video zoom, crisp 2x backing)
+// ============================================================================
+const PANELS = [
+  {
+    id: 'undertow',
+    title: '1. Undertow (ArsenalArt)',
+    cam: { cx: 300, cy: 462, zoom: 2.2 },
+    render(ctx, vis, t) {
+      baseRenderer.ctx = ctx;
+      baseRenderer.drawFloor(vis);
+      drawPurpleFlood(ctx, UNDERTOW_DIST, vis);
+
+      const start = 100;
+      let phase, charge = 0, sweep = 0, recede = 1, tick, label;
+      if (t < 0.36) {
+        phase = 'tell'; charge = t / 0.36; tick = start + Math.round(charge * 84);
+        label = `TELL ${(charge * 100).toFixed(0)}%`;
+      } else if (t < 0.82) {
+        phase = 'strike'; charge = 1; sweep = (t - 0.36) / 0.46; tick = start + 84 + Math.round(sweep * 144);
+        label = `STRIKE ${(sweep * 100).toFixed(0)}%`;
+      } else {
+        phase = 'recover'; recede = 1 - (t - 0.82) / 0.18; tick = start + 228 + Math.round((1 - recede) * 30);
+        label = `RECOVER`;
+      }
+      const dz = {
+        spec: { id: 'undertow', name: 'Undertow', tier: 'uncommon', lethal: false },
+        phase, charge, sweep, recede, start, dist: UNDERTOW_DIST, arrival: undertowArrival,
+      };
+      drawUndertow(ctx, dz, field, tick);
+      baseRenderer.drawWalls(vis);
+
+      const pullBack = phase === 'strike' ? sweep * 26 : 0;
+      const racers = [
+        makeRacer('red', 298 - pullBack * 0.7, 456 + pullBack * 0.35),
+        makeRacer('blue', 332 - pullBack * 0.55, 442 + pullBack * 0.25),
+        makeRacer('yellow', 376 - pullBack * 0.25, 434 + pullBack * 0.15),
+      ];
+      drawMockContestants(ctx, racers);
+      return label;
+    },
+  },
+  {
+    id: 'spit',
+    title: '2. Spitball (ArsenalArt)',
+    cam: { cx: 280, cy: 326, zoom: 2.2 },
+    render(ctx, vis, t) {
+      baseRenderer.ctx = ctx;
+      baseRenderer.drawFloor(vis);
+      drawPurpleFlood(ctx, SPIT_DIST, vis);
+
+      const start = 200;
+      const d0x = spitPath[1].x - spitPath[0].x, d0y = spitPath[1].y - spitPath[0].y;
+      const d0l = Math.hypot(d0x, d0y) || 1;
+      const aim = { x: spitMouth.x, y: spitMouth.y, dx: d0x / d0l, dy: d0y / d0l, path: spitPath };
+
+      let phase, charge = 0, tick, ball = null, label;
+      if (t < 0.34) {
+        phase = 'tell'; charge = t / 0.34; tick = start + Math.round(charge * 96);
+        label = `TELL ${(charge * 100).toFixed(0)}%`;
+      } else if (t < 0.78) {
+        phase = 'strike'; charge = 1;
+        const u = (t - 0.34) / 0.44;
+        const born = start + 96;
+        tick = born + Math.round(u * 180);
+        const s = samplePolyline(spitPath, u);
+        ball = { x: s.x, y: s.y, px: s.x, py: s.y, r: 12, vx: s.vx, vy: s.vy, bounces: s.bounces, born, pop: null };
+        label = `FLY b=${s.bounces}`;
+      } else {
+        phase = 'recover';
+        const popTick = start + 276;
+        const u = (t - 0.78) / 0.22;
+        tick = popTick + Math.round(u * 44);
+        const last = spitPath[spitPath.length - 1];
+        ball = { x: last.x, y: last.y, px: last.x, py: last.y, r: 12, vx: -140, vy: -120, bounces: 3, born: start + 96, pop: popTick };
+        label = `POP SPLAT`;
+      }
+
+      const dz = {
+        spec: { id: 'spit', name: 'Spitball', tier: 'uncommon', lethal: false },
+        phase, charge, sweep: 0, recede: 1, start, dist: SPIT_DIST, arrival: new Map(), aim, ball,
+      };
+      // Tell cheeks live on floor, walls above, ball above walls so bounce outline stays crisp.
+      if (phase === 'tell') drawSpit(ctx, dz, field, tick);
+      baseRenderer.drawWalls(vis);
+      const racers = [
+        makeRacer('green', 246, 336),
+        makeRacer('orange', 194, 304),
+      ];
+      drawMockContestants(ctx, racers);
+      if (phase !== 'tell') drawSpit(ctx, dz, field, tick);
+      return label;
+    },
+  },
+  {
+    id: 'grab',
+    title: '3. Grab (ArsenalArt)',
+    cam: { cx: 325, cy: 328, zoom: 2.4 },
+    render(ctx, vis, t) {
+      baseRenderer.ctx = ctx;
+      baseRenderer.drawFloor(vis);
+      drawPurpleFlood(ctx, GRAB_DIST, vis);
+
+      const start = 300;
+      const pad = { x: grabSpot.x, y: grabSpot.y, size: 28 };
+      let phase, charge = 0, sweep = 0, recede = 1, held = null, freed = null, tick, label;
+      let racers;
+
+      if (t < 0.22) {
+        phase = 'tell'; charge = t / 0.22; tick = start + Math.round(charge * 108);
+        racers = [
+          makeRacer('yellow', grabSpot.x - 24 + charge * 18, grabSpot.y - 6),
+          makeRacer('teal', grabSpot.x - 42, grabSpot.y + 18),
+        ];
+        label = `TELL ${(charge * 100).toFixed(0)}%`;
+      } else if (t < 0.36) {
+        phase = 'strike'; sweep = (t - 0.22) / 0.14; tick = start + 108 + Math.round(sweep * 42);
+        racers = [
+          makeRacer('yellow', grabSpot.x + 28, grabSpot.y - 16),
+          makeRacer('teal', grabSpot.x - 36, grabSpot.y + 14),
+        ];
+        label = `CAPTURE ${(sweep * 100).toFixed(0)}%`;
+      } else if (t < 0.66) {
+        phase = 'hold';
+        const u = (t - 0.36) / 0.30;
+        const since = start + 150, until = since + 180;
+        tick = since + Math.round(u * 165);
+        held = { id: 'yellow', since, until };
+        racers = [
+          makeRacer('yellow', grabSpot.x, grabSpot.y),
+          makeRacer('teal', grabSpot.x - 42 + u * 28, grabSpot.y + 14 - u * 10),
+        ];
+        label = `HOLD ${((1 - u) * 1.5).toFixed(1)}s`;
+      } else if (t < 0.82) {
+        phase = 'recover';
+        const u = (t - 0.66) / 0.16;
+        const fTick = start + 315;
+        tick = fTick + Math.round(u * 40);
+        freed = { id: 'yellow', by: 'teal', tick: fTick, x: grabSpot.x, y: grabSpot.y };
+        racers = [
+          makeRacer('yellow', grabSpot.x - u * 20, grabSpot.y - u * 16),
+          makeRacer('teal', grabSpot.x - 14 + u * 22, grabSpot.y + 10 + u * 8),
+        ];
+        label = `RESCUE!`;
+      } else {
+        phase = 'recover';
+        const u = (t - 0.82) / 0.18;
+        recede = 1 - u;
+        tick = start + 330 + Math.round(u * 30);
+        held = { id: 'yellow', since: start + 150, until: start + 330 };
+        racers = [
+          makeRacer('yellow', grabSpot.x, grabSpot.y, 0, 0, false),
+          makeRacer('teal', grabSpot.x - 42, grabSpot.y + 18),
+        ];
+        label = `DRAG KILL`;
+      }
+
+      const dz = {
+        spec: { id: 'grab', name: 'Grab', tier: 'rare', lethal: true },
+        phase, charge, sweep, recede, start, dist: GRAB_DIST, arrival: grabArrival, pad, held, freed,
+      };
+      if (phase === 'tell') drawGrab(ctx, dz, field, tick, racers);
+      baseRenderer.drawWalls(vis);
+      drawMockContestants(ctx, racers);
+      if (phase !== 'tell') drawGrab(ctx, dz, field, tick, racers);
+      return label;
+    },
+  },
+  {
+    id: 'checker',
+    title: '4. Awake Checker (EscapeArt)',
+    cam: { cx: 334, cy: 196, zoom: 2.3 },
+    render(ctx, vis, t) {
+      baseRenderer.ctx = ctx;
+      baseRenderer.drawFloor(vis);
+
+      const wakeTick = 500;
+      let phase, tick, coverAt, checkerPhase = 'chase', target, label;
+      target = makeRacer('red', 274, 244);
+
+      if (t < 0.25) {
+        // Waking cracks before eyes snap open
+        phase = 'awake';
+        tick = wakeTick + Math.round((t / 0.25) * 20);
+        coverAt = (i) => {
+          const tx = (i % field.cols) * TILE + 2, ty = ((i / field.cols) | 0) * TILE + 2;
+          const f = level.finish;
+          return (tx >= f.x && tx <= f.x + f.w && ty >= f.y && ty <= f.y + f.h) ? 2 : 0;
+        };
+        label = `WAKE CRACKS`;
+      } else if (t < 0.45) {
+        // Eyes snap open on the finish zone!
+        phase = 'awake';
+        tick = wakeTick + 24 + Math.round(((t - 0.25) / 0.20) * 24);
+        coverAt = (i) => (field.distF[i] <= 24 ? 2 : 0);
+        label = `EYES SNAP OPEN`;
+      } else if (t < 0.75) {
+        // Advancing down from finish in 4 px steps with torn crimson edge
+        phase = 'awake';
+        const u = (t - 0.45) / 0.30;
+        const reach = 24 + u * 135;
+        tick = wakeTick + 48 + Math.round(u * 120);
+        coverAt = (i) => (field.distF[i] <= reach ? 2 : 0);
+        label = `ADVANCING ${Math.round(reach)}px`;
+      } else {
+        // Combined chase front: purple body + checker riding its crest!
+        phase = 'chase';
+        checkerPhase = 'tell';
+        const u = (t - 0.75) / 0.25;
+        const front = 760 + u * 60;
+        tick = wakeTick + 220 + Math.round(u * 60);
+        drawPurpleFlood(ctx, front - 36, vis, 4);
+        coverAt = (i) => {
+          const d = field.danger[i];
+          if (d < front - 36) return 1;
+          if (d < front) return 2;
+          return 0;
+        };
+        target = makeRacer('red', 392, 232);
+        label = `PURPLE + CREST`;
+      }
+
+      const simMock = {
+        level,
+        coverAt,
+        escape: {
+          phase, wakeTick,
+          checker: { dist: 80, phase: checkerPhase, target },
+        },
+      };
+      drawChecker(ctx, simMock, field, vis, tick, true);
+      baseRenderer.drawWalls(vis);
+      drawMockContestants(ctx, [target, makeRacer('blue', 224, 240)]);
+      return label;
+    },
+  },
+  {
+    id: 'checkmate',
+    title: '5. Checkmate (EscapeArt)',
+    cam: { cx: 280, cy: 326, zoom: 2.3 },
+    render(ctx, vis, t) {
+      baseRenderer.ctx = ctx;
+      baseRenderer.drawFloor(vis);
+
+      const start = 600;
+      let phase, charge = 0, sweep = 0, recede = 1, tick, label;
+      if (t < 0.55) {
+        phase = 'tell'; charge = t / 0.55; tick = start + Math.round(charge * 120);
+        label = `TELL ${(charge * 100).toFixed(0)}%`;
+      } else if (t < 0.85) {
+        phase = 'strike'; charge = 1; sweep = (t - 0.55) / 0.30; tick = start + 120 + Math.round(sweep * 36);
+        label = `STRIKE SLAM`;
+      } else {
+        phase = 'recover'; recede = 1 - (t - 0.85) / 0.15; tick = start + 156 + Math.round((1 - recede) * 30);
+        label = `RECOVER`;
+      }
+
+      const checker = {
+        phase, charge, sweep, recede, start,
+        spec: { id: 'checkmate', name: 'Checkmate', tier: 'rare' },
+        board: checkmateBoard,
+      };
+      drawCheckmate(ctx, checker, field, tick);
+      baseRenderer.drawWalls(vis);
+
+      // Put racers clearly on BOTH pale (safe) and dark (lethal) 24px squares!
+      const racers = [
+        makeRacer('blue', 228, 312),   // pale square (safe!)
+        makeRacer('green', 276, 312),  // pale square (safe!)
+        makeRacer('red', 252, 312, 0, 0, phase !== 'strike' || sweep < 0.25), // dark square (crushed on strike!)
+        makeRacer('pink', 300, 336),   // pale square (safe!)
+      ];
+      drawMockContestants(ctx, racers);
+      return label;
+    },
+  },
+  {
+    id: 'tape',
+    title: '6. Finish Tape (EscapeArt)',
+    cam: { cx: 290, cy: 326, zoom: 2.4 },
+    render(ctx, vis, t) {
+      baseRenderer.ctx = ctx;
+      baseRenderer.drawFloor(vis);
+
+      const start = 700;
+      const tape = { x0: 278, y0: h2.y + 4, x1: 278, y1: h2.y + h2.h - 4, snapped: null, by: null };
+      let phase, charge = 0, sweep = 0, recede = 1, tick, label, rx;
+
+      if (t < 0.28) {
+        phase = 'tell'; charge = t / 0.28; tick = start + Math.round(charge * 102);
+        rx = 328 - charge * 22;
+        label = `TELL ${(charge * 100).toFixed(0)}%`;
+      } else if (t < 0.56) {
+        phase = 'strike'; charge = 1; sweep = (t - 0.28) / 0.28; tick = start + 102 + Math.round(sweep * 80);
+        rx = 306 - sweep * 20;
+        label = `TAUT WOBBLE`;
+      } else {
+        phase = 'strike'; charge = 1;
+        const snapTick = start + 182;
+        const u = (t - 0.56) / 0.44;
+        tick = snapTick + Math.round(u * 70);
+        tape.snapped = snapTick;
+        tape.by = 'orange';
+        rx = 286 + u * 34; // flung back along the hall!
+        label = `SNAPPED + CONFETTI`;
+      }
+
+      baseRenderer.drawWalls(vis);
+      const racers = [makeRacer('orange', rx, 326), makeRacer('ivory', rx + 30, 344)];
+      drawMockContestants(ctx, racers);
+      drawTape(ctx, { phase, charge, sweep, recede, start, tape }, tick);
+      return label;
+    },
+  },
+  {
+    id: 'breach',
+    title: '7. Wall Breach (EscapeArt)',
+    cam: { cx: 432, cy: 327, zoom: 2.4 },
+    render(ctx, vis, t) {
+      baseRenderer.ctx = ctx;
+      // Draw a mock wing floor outside the right outer wall so warm light lands on real floor.
+      ctx.fillStyle = PALETTE.floor;
+      ctx.fillRect(435.5, 274, 100, 108);
+      baseRenderer.drawFloor(vis);
+      baseRenderer.drawWalls(vis);
+
+      // Map t in [0..1] to sinceBreach in [-0.55 .. +1.05] seconds.
+      const sinceBreach = -0.55 + t * 1.60;
+      drawBreach(ctx, breachEsc, sinceBreach);
+
+      const rush = sinceBreach > 0.15 ? Math.min(1, (sinceBreach - 0.15) / 0.7) : 0;
+      const racers = [
+        makeRacer('teal', 404 + rush * 54, 320),
+        makeRacer('pink', 392 + rush * 42, 338),
+      ];
+      drawMockContestants(ctx, racers);
+      if (sinceBreach < -0.4) return `INTACT (${sinceBreach.toFixed(2)}s)`;
+      if (sinceBreach < 0) return `CRACK (${sinceBreach.toFixed(2)}s)`;
+      if (sinceBreach < 0.75) return `BURST (+${sinceBreach.toFixed(2)}s)`;
+      return `OPEN (+${sinceBreach.toFixed(2)}s)`;
+    },
+  },
+  {
+    id: 'van',
+    title: '8. Camper Van (EscapeArt)',
+    cam: { cx: 145, cy: 112, zoom: 2.3 },
+    render(ctx, vis, t) {
+      // Dark outdoor night/void surround behind the parked camper van & asphalt road.
+      ctx.fillStyle = PALETTE.void;
+      ctx.fillRect(vis.x0 - 10, vis.y0 - 10, vis.x1 - vis.x0 + 20, vis.y1 - vis.y0 + 20);
+
+      let state, racers = [], label;
+      if (t < 0.22) {
+        const u = t / 0.22;
+        state = { t: u * 2.0, open: true, boarded: [], leaving: 0, left: null };
+        racers = [
+          makeRacer('red', 78 + u * 24, 124),
+          makeRacer('blue', 56 + u * 22, 132),
+        ];
+        label = `OPEN & WAITING`;
+      } else if (t < 0.62) {
+        const u = (t - 0.22) / 0.40;
+        const left = Math.max(0, 4.0 * (1 - u));
+        const boarded = u < 0.35 ? ['red', 'blue'] : u < 0.7 ? ['red', 'blue', 'yellow', 'green'] : ['red', 'blue', 'yellow', 'green', 'pink'];
+        state = { t: 2.0 + u * 4.0, open: true, boarded, leaving: 0, left };
+        racers = u < 0.7 ? [makeRacer('pink', 62 + u * 55, 134)] : [];
+        label = `BOARDED ${boarded.length} (${left.toFixed(1)}s)`;
+      } else if (t < 0.76) {
+        const u = (t - 0.62) / 0.14;
+        state = { t: 6.0 + u * 0.6, open: false, boarded: ['red', 'blue', 'yellow', 'green', 'pink'], leaving: u * 0.17, left: 0 };
+        racers = [makeRacer('ivory', 58, 132)]; // stranded racer watching!
+        label = `SQUAT + HONK!`;
+      } else {
+        const u = (t - 0.76) / 0.24;
+        state = { t: 6.6 + u * 1.4, open: false, boarded: ['red', 'blue', 'yellow', 'green', 'pink'], leaving: 0.18 + u * 0.52, left: null };
+        racers = [makeRacer('ivory', 58, 132)];
+        label = `DRIVING OFF!`;
+      }
+
+      drawVan(ctx, vanObj, state);
+      drawMockContestants(ctx, racers);
+      return label;
+    },
+  },
+];
+
+// Render one panel canvas at exact real video zoom (logical size * RENDER_SCALE).
+function drawPanelCanvas(canvas, panel, t, logW, logH, zoomMul = 1) {
+  canvas.width = Math.round(logW * RENDER_SCALE);
+  canvas.height = Math.round(logH * RENDER_SCALE);
+  canvas.style.width = `${logW}px`;
+  canvas.style.height = `${logH}px`;
+
+  const ctx = canvas.getContext('2d', { alpha: false });
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = PALETTE.void;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const zoom = panel.cam.zoom * zoomMul;
+  const s = zoom * RENDER_SCALE;
+  const camX = panel.cam.cx - logW / (2 * zoom);
+  const camY = panel.cam.cy - logH / (2 * zoom);
+  ctx.setTransform(s, 0, 0, s, -camX * s, -camY * s);
+
+  const vis = { x0: camX - 8, y0: camY - 8, x1: camX + logW / zoom + 8, y1: camY + logH / zoom + 8 };
+  return panel.render(ctx, vis, t);
+}
+
+// ============================================================================
+// URL PARAMS & CONTACT-SHEET MODES
+// ?t=0.5          -> fixed normalized time (0..1)
+// ?panel=van      -> show single panel (add &full=1 for 540x960 / 1080x1920 frame)
+// ?sheet=arsenal  -> multi-beat contact sheet for Undertow, Spitball, Grab
+// ?sheet=escape   -> multi-beat contact sheet for Checker, Checkmate, Tape, Breach
+// ?sheet=van      -> multi-beat contact sheet for Camper Van lifecycle
+// ?clean=1        -> hide header bar for clean contact-sheet screenshots
+// ?phone=1        -> shrink preview to 360px-wide phone framing
+// ============================================================================
+const q = new URLSearchParams(location.search);
+const grid = document.getElementById('grid');
+const slider = document.getElementById('slider');
+const tVal = document.getElementById('tVal');
+const panelSel = document.getElementById('panelSel');
+const btnPlay = document.getElementById('btnPlay');
+const chkPhone = document.getElementById('chkPhone');
+
+if (q.get('clean') === '1') document.body.classList.add('clean');
+if (q.get('phone') === '1') { document.body.classList.add('phone'); chkPhone.checked = true; }
+
+let curT = q.has('t') ? Math.max(0, Math.min(1, +q.get('t'))) : 0.5;
+let curPanel = q.get('panel') || '';
+const sheetMode = q.get('sheet') || '';
+const fullFrame = q.get('full') === '1';
+
+slider.value = curT;
+tVal.textContent = curT.toFixed(2);
+panelSel.value = curPanel;
+
+const SHEETS = {
+  arsenal: [
+    ['undertow', 0.24, 'Undertow · Tell'],
+    ['undertow', 0.56, 'Undertow · Strike'],
+    ['spit', 0.25, 'Spit · Tell'],
+    ['spit', 0.52, 'Spit · Bounce/Fly'],
+    ['spit', 0.84, 'Spit · Pop Splat'],
+    ['grab', 0.16, 'Grab · Tell'],
+    ['grab', 0.30, 'Grab · Capture'],
+    ['grab', 0.50, 'Grab · Hold'],
+    ['grab', 0.72, 'Grab · Rescue'],
+    ['grab', 0.89, 'Grab · Drag'],
+  ],
+  escape: [
+    ['checker', 0.16, 'Checker · Cracks'],
+    ['checker', 0.36, 'Checker · Snap Open'],
+    ['checker', 0.66, 'Checker · Advance'],
+    ['checker', 0.86, 'Checker · Crest'],
+    ['checkmate', 0.22, 'Checkmate · Early'],
+    ['checkmate', 0.48, 'Checkmate · Hot'],
+    ['checkmate', 0.66, 'Checkmate · Stamp'],
+    ['tape', 0.42, 'Tape · Taut Wobble'],
+    ['tape', 0.68, 'Tape · Snap + Confetti'],
+    ['breach', 0.28, 'Breach · Crack'],
+    ['breach', 0.48, 'Breach · Burst'],
+    ['breach', 0.82, 'Breach · Open Light'],
+  ],
+  van: [
+    ['van', 0.12, 'Van · Open + Light'],
+    ['van', 0.42, 'Van · Boarded + 4s Bar'],
+    ['van', 0.58, 'Van · Almost Leaving'],
+    ['van', 0.69, 'Van · Squat + Honk'],
+    ['van', 0.86, 'Van · Drive Off + Dust'],
+  ],
+};
+
+let cards = [];
+
+function buildDom() {
+  grid.innerHTML = '';
+  cards = [];
+
+  if (sheetMode && SHEETS[sheetMode]) {
+    const items = SHEETS[sheetMode];
+    const logW = sheetMode === 'van' ? 340 : 255;
+    const logH = sheetMode === 'van' ? 230 : 210;
+    const zMul = sheetMode === 'van' ? 0.92 : 0.76;
+    for (const [pid, fixedT, label] of items) {
+      const panel = PANELS.find((p) => p.id === pid);
+      const fig = document.createElement('figure');
+      fig.className = 'panel';
+      const canvas = document.createElement('canvas');
+      const cap = document.createElement('figcaption');
+      const spanTitle = document.createElement('span');
+      spanTitle.textContent = label;
+      const spanPhase = document.createElement('span');
+      spanPhase.className = 'phase';
+      cap.append(spanTitle, spanPhase);
+      fig.append(canvas, cap);
+      grid.append(fig);
+      cards.push({ panel, canvas, spanPhase, fixedT, logW, logH, zMul });
+    }
+  } else {
+    const list = curPanel ? PANELS.filter((p) => p.id === curPanel) : PANELS;
+    const logW = fullFrame ? 540 : (curPanel ? 540 : 340);
+    const logH = fullFrame ? 960 : (curPanel ? 420 : 250);
+    const zMul = fullFrame ? 1.0 : (curPanel ? 1.0 : 0.85);
+    for (const panel of list) {
+      const fig = document.createElement('figure');
+      fig.className = 'panel';
+      const canvas = document.createElement('canvas');
+      const cap = document.createElement('figcaption');
+      const spanTitle = document.createElement('span');
+      spanTitle.textContent = panel.title;
+      const spanPhase = document.createElement('span');
+      spanPhase.className = 'phase';
+      cap.append(spanTitle, spanPhase);
+      fig.append(canvas, cap);
+      grid.append(fig);
+      cards.push({ panel, canvas, spanPhase, fixedT: null, logW, logH, zMul });
+    }
+  }
+}
+
+function renderAll() {
+  for (const c of cards) {
+    const t = c.fixedT != null ? c.fixedT : curT;
+    const phaseText = drawPanelCanvas(c.canvas, c.panel, t, c.logW, c.logH, c.zMul);
+    c.spanPhase.textContent = phaseText;
+  }
+  window.__done = true;
+}
+
+buildDom();
+renderAll();
+
+slider.addEventListener('input', () => {
+  curT = +slider.value;
+  tVal.textContent = curT.toFixed(2);
+  renderAll();
+});
+panelSel.addEventListener('change', () => {
+  curPanel = panelSel.value;
+  buildDom();
+  renderAll();
+});
+chkPhone.addEventListener('change', () => {
+  document.body.classList.toggle('phone', chkPhone.checked);
+});
+
+let playing = false, rafId = 0, lastTs = 0;
+function loop(ts) {
+  if (!playing) return;
+  if (lastTs) {
+    curT = (curT + (ts - lastTs) / 6000) % 1;
+    slider.value = curT;
+    tVal.textContent = curT.toFixed(2);
+    renderAll();
+  }
+  lastTs = ts;
+  rafId = requestAnimationFrame(loop);
+}
+btnPlay.addEventListener('click', () => {
+  playing = !playing;
+  btnPlay.textContent = playing ? 'Pause' : 'Play';
+  lastTs = 0;
+  if (playing) rafId = requestAnimationFrame(loop);
+  else cancelAnimationFrame(rafId);
+});
+</script>
+</body>
+</html>

@@ -17,6 +17,8 @@
 //   pink    a play in nine acts; adores Ivory
 //   teal    a spreadsheet of everyone's odds; rounds Yellow's up to be kind
 //   ivory   square b1 of an old chessboard; tea at four; "one corrects"
+import { VAN_MEMORY } from './escape.js';
+
 export const LIMITS = { red: 66, yellow: 66, teal: 72, default: 82 };
 
 const SCRIPT = `
@@ -938,6 +940,7 @@ const streakOpen = {
   ivory: "{n} in a row, {you}. It's becoming a habit.",
 };
 export const MEMORY = {
+  van: VAN_MEMORY,
   grudge: {
     red: [["{you}! LAST RACE YOU CUT ME! I HAVEN'T SLEPT!", 'LOOK WHO IT IS! {you}, THE BUTCHER OF LAST RACE!'], ["YOU WERE IN MY WAY! THAT'S ON YOU!", "I'D DO IT AGAIN! I'D DO IT LOUDER!"], ['TODAY I GET THE KNIFE! SEE HOW YOU LIKE IT!', "I'M WRITING YOU ON THE LIST! TWICE!"], ['BRING IT! BRING TWO!']],
     blue: [['so. {you}. you cut me last race.', 'hey {you}. remember my corners.'], ['yeah.', 'you were standing there.'], ['ok. remembering that.', 'cool. sleep well.'], ['fair.']],

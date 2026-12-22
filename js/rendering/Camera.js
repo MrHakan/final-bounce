@@ -133,6 +133,8 @@ function threat(sim, c) {
     d = clamp01((FOLLOW.dangerFar - c.dangerGap) / (FOLLOW.dangerFar - FOLLOW.dangerNear)) +
       (CRUSHING - 1) * clamp01((FOLLOW.dangerNear - c.dangerGap) / (FOLLOW.dangerNear - c.r));
   }
+  const check = sim.escape?.checker;
+  if (check?.spec?.lethal && (check.phase === 'tell' || check.phase === 'strike') && check.event.targets.includes(c.id)) return ATTACKED;
   const w = sim.weapon;
   if (w && w.state === 'held' && w.holder !== c.id) {
     const h = sim.contestants.find((r) => r.id === w.holder);

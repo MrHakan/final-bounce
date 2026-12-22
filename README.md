@@ -228,8 +228,8 @@ settings* are part of the replay key and are written into share links
 `p=1` selects **Alive**. A seeded link without `p` uses **Classic**.
 
 New races and presets use Hunter with **Wait for 2nd** (`s2=1`) and **Ivory parry**
-(`ip=1`) on. A seeded link without either key leaves that rule off. This keeps
-old replays intact. *View* and *Sound* only change the presentation.
+(`ip=1`) on, the new attacks (`ar=1`) and the rare awake finish (`ex=rare`). A seeded
+link without one of these keys leaves that rule off. This keeps old replays intact. *View* and *Sound* only change the presentation.
 
 Share links use the settings of the loaded race. Apply edits under *Race settings*
 before sharing them. With *Reject bad races* off, generation keeps the first
@@ -330,6 +330,30 @@ differently in another browser family.
   apart (longer after rarer ones). Until someone finishes, attacks cannot kill
   the last racer. No blade kills while the stalls are locked or a warning is up.
   The HUD names the attack and its tier.
+
+  **Arsenal** (`ar=1`, on for new races) adds three attacks and shares out the odds again:
+
+  | Attack | Tier | Odds | Warning | What it does |
+  | --- | --- | ---: | ---: | --- |
+  | Undertow | uncommon | 12% | 0.7 s | 1.6 s of current back toward the purple, 24–176 px ahead. Kills nobody by itself |
+  | Spitball | uncommon | 10% | 0.8 s | a ball that bounces off walls (up to 3 times) and knocks the first racer it hits away |
+  | Grab | rare | 9% | 0.8 s | a hand on a fixed 28 px pad holds the first racer that touches it for 1.5 s, then drags it under. Any other racer that bumps the held one frees it |
+
+  The rest: Lunge 34%, Lash 20% (108 px), Jaws 10% (to 96 px), Tidal wave 4%
+  (120 px), Eruption 1%. Measured on 1500 league races each (medium, eight racers):
+  4.2–4.3 caught per race against 4.3–4.4 without, the same length and score, and each
+  colour wins 11–14%.
+
+  **The finish wakes up** (`ex=rare`, `on` or `off`; Hunter, First wins, standard
+  map). In one seed in twenty the finish line opens its eyes while the pack is in the
+  middle. It comes down as a checkerboard while the purple comes up. 3.6 s later a side
+  wall of the middle hall bursts open onto a hidden wing of three short halls with a
+  camper van at the end. The two fronts meet and chase the pack together. The finish
+  has two attacks of its own: **Checkmate** (red squares with a rook kill, pale ones are
+  safe) and **Finish tape** (throws back the first racer to touch it, then snaps). The
+  first racer in the van wins; it waits 6 s for the others and drives off. On 500 seeds
+  3.9 of 8 are caught, each colour wins 10–14%, and 93% of the races end within 50 s.
+  Rules: `js/core/EscapeAct.js`, `js/entities/Checker.js`, `js/generation/EscapeWing.js`.
 
   **Ivory parry.** In an eight-racer Hunter race, Ivory can slap back a strike
   that would kill it. The chance is 1 in 200 (0.5%) per lethal strike, not per

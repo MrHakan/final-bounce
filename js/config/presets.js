@@ -76,6 +76,7 @@ export const DIFFICULTIES = {
 export const RACE_DEFAULTS = {
   difficulty: 'normal',
   purple: 'hunter',       // 'hunter' | 'alive' | 'classic'
+  arsenal: true,           // Hunter: Undertow, Spitball and Grab
   dangerSpeed: 1.0,        // multiplier on the purple schedule
   contestantSpeed: 1.0,    // multiplier on base speed
   complexity: 'medium',
@@ -85,6 +86,7 @@ export const RACE_DEFAULTS = {
   weaponEnabled: true,
   weaponKills: 1,          // 0 = unlimited
   raceMode: 'first',       // 'first' | 'survivors'
+  escape: 'rare',          // 'off' | 'rare' | 'on'
   decideSecond: true,      // give the runner-up time in First wins
   ivoryParry: true,        // Hunter strikes only
   coursePull: 1.0,         // strength of the course current (0 = pure billiards)
@@ -179,5 +181,5 @@ export const URL_KEYS = {
   racers: 'n', difficulty: 'd', purple: 'p', dangerSpeed: 'ds', contestantSpeed: 'cs', complexity: 'cx',
   barrierDensity: 'bd', mapLength: 'ml', weaponEnabled: 'w', weaponKills: 'wk',
   raceMode: 'rm', decideSecond: 's2', ivoryParry: 'ip', coursePull: 'cp', finalHp: 'hp', validateRace: 'v',
-  minDuration: 'dmin', maxDuration: 'dmax',
+  minDuration: 'dmin', maxDuration: 'dmax', arsenal: 'ar', escape: 'ex',
 };

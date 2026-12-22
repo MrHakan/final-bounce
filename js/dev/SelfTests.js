@@ -1,12 +1,13 @@
 // Deterministic self-tests. Runs in Node (tests/run-tests.mjs, CI) and in the
 // browser (developer panel). No DOM required.
 import { generateLevel } from '../generation/LevelGenerator.js';
+import { rollsEscape } from '../generation/EscapeWing.js';
 import { validateStructure } from '../generation/LevelValidator.js';
 import { evaluateRace } from '../generation/EntertainmentEvaluator.js';
 import { buildCourseField } from '../generation/CourseField.js';
 import { Simulation } from '../core/Simulation.js';
 import { Game } from '../core/Game.js';
-import { formatLine, momentExtra, planLastWords, tickSeconds, readTime, MIN_TEXT_GAP } from '../core/LastWords.js';
+import { formatLine, momentExtra, planLastWords, shotAt, tickSeconds, readTime, MIN_TEXT_GAP } from '../core/LastWords.js';
 import { FRAME_CX, FRAME_CY } from '../rendering/Camera.js';
 import { BLADE_GAP, CLOSE_GAP, findCloseCalls } from '../core/CloseCalls.js';
 import { EventBus } from '../core/EventBus.js';
@@ -18,6 +19,7 @@ import { PERSONAS } from '../config/personas.js';
 import { LINES, PAIRS, RELATIONS } from '../config/dialogue.js';
 import { PHEW } from '../config/phew.js';
 import { TALKS, LIMITS, MEMORY, TURNS } from '../config/talks.js';
+import { ESCAPE, PANIC } from '../config/escape.js';
 import { planTalks, talkAt, talkTime, memoryTalks } from '../core/Talks.js';
 import { makeWall } from '../entities/Wall.js';
 import { makeBarrier } from '../entities/Barrier.js';
@@ -66,6 +68,21 @@ function fingerprint(level) {
 }
 
 function runFor(sim, seconds) { const n = Math.round(seconds / DT); for (let i = 0; i < n && !sim.ended; i++) sim.step(); return sim; }
+
+// Let the first post-opening roll choose an attack in a flat, quiet room.
+function hunterRoom(seed, options = {}) {
+  const level = makeArena({ spawns: [spawn('ivory', 100, 70, 0, 1), spawn('blue', 225, 70, 0, 1),
+    spawn('green', 190, 190, 0, 1)], ...options });
+  level.seed = seed;
+  level.params.danger.mode = 'hunter';
+  level.config.arsenal = true;
+  const sim = new Simulation(level);
+  sim.danger.dist = 61;
+  sim.danger.opened = -3 * SIM_HZ;
+  sim.step(); // sample gaps
+  sim.step(); // tell
+  return sim;
+}
 
 export const TESTS = [
   ['lead changes break quiet stretches and sustained inactivity costs points', () => {
@@ -121,6 +138,85 @@ export const TESTS = [
     }
     return true;
   }],
+  ['Escape: rare is a pure one-in-twenty seed roll', () => {
+    const cfg = resolveRaceConfig('medium');
+    let hits = 0;
+    for (let i = 0; i < 10000; i++) {
+      const seed = 'ESC' + i, hit = rollsEscape(seed, cfg);
+      if (hit !== new RNG(seed + '/escape').chance(0.05) || hit !== rollsEscape(seed, { ...cfg, racers: 8 })) return seed;
+      if (hit) hits++;
+    }
+    return (hits > 400 && hits < 600) || `${hits}/10000`;
+  }],
+  ['Escape: two fronts, a safe passage, then boarding at 30, 59.94 and 144 fps', () => {
+    const cfg = resolveRaceConfig('medium', { racers: 8, escape: 'on' });
+    const { level, result: r, accepted } = generateLevel('ESC51', cfg);
+    const e = r?.escape;
+    if (!accepted || !e || r.endReason !== 'van' || !e.boarded.length) return 'no van';
+    if (e.breachTick !== e.wakeTick + 432 || e.chaseTick <= e.breachTick || e.chaseTick > e.breachTick + 480 ||
+        e.boardTick <= e.chaseTick || e.leaveTick < e.boardTick || e.leaveTick > e.boardTick + 720 ||
+        r.endTick !== e.leaveTick + 288) return 'bad timing';
+    if (e.boarded.join() !== r.finishOrder.join() || e.boarded[0] !== r.winner ||
+        e.boarded.some((id, k) => r.contestants.find((c) => c.id === id).place !== k + 1)) return 'places';
+    if (r.contestants.some((c) => c.alive && !c.finished) && e.leaveTick !== e.boardTick + 720) return 'left early';
+    for (const event of r.log) {
+      if (['kill', 'dangerDeath'].includes(event.type) && ((event.tick >= e.wakeTick && event.tick < e.chaseTick) ||
+          event.tick > e.leaveTick)) return `unsafe tick ${event.tick}`;
+    }
+    for (const fps of [30, 59.94, 144]) {
+      const sim = new Simulation(level), phases = ['calm'];
+      let acc = 0;
+      while (!sim.ended && sim.time < 55) {
+        acc += 1 / fps;
+        while (acc >= DT && !sim.ended) {
+          sim.step(); acc -= DT;
+          if (phases.at(-1) !== sim.escape.phase) phases.push(sim.escape.phase);
+          if (sim.field !== (sim.tick < e.breachTick ? level.field : level.escape.field)) return 'wrong field';
+        }
+      }
+      if (phases.join() !== 'calm,awake,open,chase,leaving' || JSON.stringify(sim.result()) !== JSON.stringify(r)) return `${fps} fps`;
+    }
+    return true;
+  }],
+  ['Escape: only eligible seeds roll, with a separate, reachable wing', () => {
+    const cfg = resolveRaceConfig('medium', { racers: 8, validateRace: false });
+    const { level } = generateLevel('ESC51', cfg);
+    if (!level?.escape) return 'missing wing';
+    const { breach, field, boarding, route } = level.escape;
+    const x = breach.x + breach.w / 2, y = breach.y + breach.h / 2;
+    const length = field.distF[field.idxAt(x, y)];
+    if (!(length >= 900 && length <= 1100) || breach.h !== 64 || route.length !== 4 ||
+        !isFinite(field.distAt(boarding.x + 24, boarding.y + 24)) || isFinite(level.field.distAt(x, y))) return 'bad connection';
+    for (const change of [{ purple: 'alive' }, { mapLength: 'long' }, { raceMode: 'survivors' }]) {
+      if (generateLevel('ESC51', { ...cfg, escape: 'on', ...change }).level.escape) return 'ineligible escape';
+    }
+    return true;
+  }],
+  ['Escape: new links round-trip; old links keep the 7262315 tower outcomes', () => {
+    const read = (query) => resolveRaceConfig('medium', parseQuery(query).overrides);
+    if (read('').escape !== 'rare' || read('?seed=ESC51&p=2').escape !== 'off') return 'wrong default';
+    for (const escape of ['off', 'rare', 'on']) {
+      const query = buildQuery('ESC51', 'medium', resolveRaceConfig('medium', { escape }));
+      if (read(query).escape !== escape) return query;
+    }
+    for (const [seed, racers, winner, end, order, deaths] of [
+      ['B-OLD-0', 4, 'green', 3868, ['green'], [null, 3392, 3413, 2040]],
+      ['B-OLD-1', 8, 'red', 3590, ['red', 'blue'], [2826, 2841, 1012, null, null, null, 2845, null]],
+      ['B-OLD-2', 4, 'blue', 3500, ['blue', 'yellow'], [null, null, 1351, 1761]],
+      ['B-OLD-3', 8, 'red', 5056, ['red', 'orange', 'pink'], [null, 3938, null, 4274, null, 4268, null, 2142]],
+      ['B-OLD-4', 4, 'yellow', 2888, ['yellow', 'blue', 'green'], [null, 1432, null, null]],
+      ['B-OLD-5', 8, 'orange', 4948, ['orange', 'ivory'], [null, 4811, 4190, 2202, 3093, null, 2198, 1968]],
+    ]) {
+      const cfg = read(`?seed=${seed}&n=${racers}&p=2&s2=1&ip=1`);
+      const { result: r, level } = generateLevel(seed, cfg);
+      const ticks = r.contestants.map((c) => c.deathTime === null ? null : Math.round(c.deathTime * SIM_HZ));
+      if (r.escape !== null || level.escape !== null || r.winner !== winner || r.endTick !== end ||
+          r.finishOrder.join() !== order.join() || JSON.stringify(ticks) !== JSON.stringify(deaths)) return seed;
+      const rare = generateLevel(seed, { ...cfg, escape: 'rare' });
+      if (fingerprint(rare.level) !== fingerprint(level) || JSON.stringify(rare.result) !== JSON.stringify(r)) return `miss changed ${seed}`;
+    }
+    return true;
+  }],
   ['purple defaults to Hunter and old seeded links keep their modes', () => {
     const mode = (query) => {
       const { preset, overrides } = parseQuery(query);
@@ -147,6 +243,36 @@ export const TESTS = [
       const cfg = read(link), q = new URLSearchParams(link);
       if (cfg.decideSecond !== decideSecond || cfg.ivoryParry !== ivoryParry || link.includes('parryChance') ||
           (decideSecond && q.get('s2') !== '1') || (ivoryParry && q.get('ip') !== '1')) return link;
+    }
+    return true;
+  }],
+  ['Arsenal: new links opt in, old links and saved configs replay 7262315', () => {
+    const fresh = resolveRaceConfig('medium', { racers: 8 });
+    if (!fresh.arsenal) return 'new races missing arsenal';
+    for (const arsenal of [true, false]) {
+      const query = buildQuery('SHARE', 'medium', { ...fresh, arsenal });
+      if (parseQuery(query).overrides.arsenal !== arsenal || (arsenal && !query.includes('ar=1'))) return query;
+    }
+    const league = 'n=8&p=2&s2=1&ip=1';
+    for (const [seed, keys, ...expected] of [
+      ['S1D1-59', league, 'orange', 5118, ['orange', 'teal'], [2602, null, 3791, null, 2258, 4575, 3399, 3201]],
+      ['S1D2-01', league, 'green', 4911, ['green', 'yellow'], [1759, 4155, 3220, null, 3595, null, 4162, 2542]],
+      ['S1D3-10', league, 'blue', 4724, ['blue', 'yellow'], [3998, 4009, 4618, 3056, null, null, null, null]],
+      ['S1D4-35', league, 'pink', 4869, ['pink'], [4072, 2728, 4797, 4642, 2061, null, 3374, 1624]],
+      ['S1D5-09', league, 'yellow', 5192, ['yellow', 'red'], [null, 4559, null, 3091, null, 3923, null, null]],
+      ['S1D6-20', league, 'orange', 2951, ['orange', 'ivory', 'yellow'], [null, null, 2413, null, 1755, 2396, null, null]],
+      ['ARS-OLD', 'p=2', 'red', 3731, ['red'], [2301, null, 2957, 1836]],
+      ['ALIVE', 'p=1', 'green', 4602, ['green'], [null, 2329, null, 3092]],
+      ['CLASSIC', '', 'green', 4309, ['green', 'blue'], [null, null, null, 3029]],
+    ]) {
+      const { preset, overrides } = parseQuery(`?seed=${seed}&preset=medium&${keys}`);
+      const cfg = resolveRaceConfig(preset, overrides);
+      if (cfg.arsenal !== false) return `old link opted in: ${seed}`;
+      const r = generateLevel(seed, cfg).result;
+      const deaths = r.contestants.map((c) => c.alive ? null : Math.round(c.deathTime * SIM_HZ));
+      if (JSON.stringify([r.winner, r.endTick, r.finishOrder, deaths]) !== JSON.stringify(expected)) return seed;
+      delete cfg.arsenal;
+      if (buildQuery(seed, preset, cfg).includes('ar=1') || generateLevel(seed, cfg).level.config.arsenal) return `saved config: ${seed}`;
     }
     return true;
   }],
@@ -413,7 +539,7 @@ export const TESTS = [
   }],
   ['Last words: synthetic parry triggers Ivory slap moment without changing the race', () => {
     const game = new Game({ getContext: () => null }, new EventBus());
-    const cfg = resolveRaceConfig('medium', { purple: 'hunter', racers: 8 });
+    const cfg = resolveRaceConfig('medium', { purple: 'hunter', racers: 8, arsenal: false });
     const gen = generateLevel('NBDN3G', cfg);
     const ivoryDeath = gen.result.log.find((e) => e.type === 'dangerDeath' && e.actor === 'ivory');
     if (!ivoryDeath) return 'fixture missing ivory strike';
@@ -511,7 +637,7 @@ export const TESTS = [
       [...Array(6)].map((_, i) => [`LW${i * 61}`, 'alive']), [['CC78', 'hunter'], ['CC26', 'hunter']]);
     let total = 0;
     for (const [seed, purple] of runs) {
-      const { level, result } = generateLevel(seed, resolveRaceConfig('short', { purple }));
+      const { level, result } = generateLevel(seed, resolveRaceConfig('short', { purple, arsenal: false, escape: 'off' }));
       const before = JSON.stringify(result);
       const calls = findCloseCalls(result, level);
       if (JSON.stringify(result) !== before || JSON.stringify(findCloseCalls(result, level)) !== JSON.stringify(calls)) {
@@ -536,7 +662,7 @@ export const TESTS = [
   ['Close calls: highest-priority close calls get readable shots, right pool, non-overlapping', () => {
     const phew = (id, pool, by) => PHEW[id][pool].map((s) => formatLine(PERSONAS[id], s, by));
     const plan = (seed, purple, raceMode = 'first') => {
-      const { level, result } = generateLevel(seed, resolveRaceConfig('short', { purple, raceMode }));
+      const { level, result } = generateLevel(seed, resolveRaceConfig('short', { purple, raceMode, arsenal: false, escape: 'off' }));
       return { result, calls: findCloseCalls(result, level), moments: planLastWords(result, raceMode, level) };
     };
     // CC78: rare jaws (blue) and blade dodge (green) keep readable shots; overlapping lower-priority lunge yields.
@@ -620,7 +746,7 @@ export const TESTS = [
     for (const n of ['03', '14', '31', '58', '01', '02', '04', '05']) {
       const seed = `S1D2-${n}`;
       const game = new Game({ getContext: () => null }, new EventBus());
-      const gen = game.generate(seed, resolveRaceConfig('medium', { purple: 'hunter', racers: 8 }), 'medium');
+      const gen = game.generate(seed, resolveRaceConfig('medium', { purple: 'hunter', racers: 8, escape: 'off' }), 'medium');
       const due = gen.result.log.filter((e) => e.type === 'finish').slice(0, 2);
       game.restart();
       let prev = null;
@@ -811,7 +937,7 @@ export const TESTS = [
     return want.every((w) => stamps.has(w)) || `saw ${[...stamps]}`;
   }],
   ...['alive', 'hunter'].map((purple) => [`${purple} is deterministic at 30, 59.94 and 144 fps`, () => {
-    const lvl = generateLevel('FPS001', resolveRaceConfig('short', { purple })).level;
+    const lvl = generateLevel('FPS001', resolveRaceConfig('short', { purple, arsenal: false, escape: 'off' })).level;
     const run = (frameDt) => {
       const sim = new Simulation(lvl); let acc = 0; let guard = 0;
       while (!sim.ended && guard++ < 1e6) { acc += frameDt; while (acc >= DT && !sim.ended) { sim.step(); acc -= DT; } }
@@ -849,6 +975,130 @@ export const TESTS = [
         return `parry replay changed at ${fps} fps`;
     }
     return true;
+  }],
+  ['Arsenal: Undertow pulls back without killing or crediting an escape', () => {
+    const sim = hunterRoom('ROOM0'), dz = sim.danger;
+    if (dz.spec?.id !== 'undertow' || dz.spec.lethal !== false || !dz.arrival.size) return 'missing current';
+    const front = dz.dist;
+    for (const [i, strength] of dz.arrival) {
+      const gap = sim.field.danger[i] - front;
+      if (gap < 24 || gap > dz.spec.range || strength < 0 || strength > 1) return 'bad current tile';
+    }
+    while (dz.phase === 'tell') sim.step();
+    const c = sim.contestants.find((r) => r.active && dz.arrival.has(sim.field.idxAt(r.x, r.y)));
+    if (!c) return 'nobody in current';
+    const i = sim.field.idxAt(c.x, c.y), x = sim.field.pushX[i], y = sim.field.pushY[i];
+    c.vx = -y * c.speed; c.vy = x * c.speed;
+    sim.move(c);
+    if (c.vx * x + c.vy * y >= 0) return 'did not pull toward purple';
+    while (dz.phase === 'strike') {
+      if (dz.dist !== front) return 'moving front';
+      sim.step();
+    }
+    return !sim.log.some((e) => e.attack === 'undertow' && ['dangerDeath', 'attackEscape'].includes(e.type)) || 'lethal current';
+  }],
+  ['Arsenal: fixed Spitball, elastic hit and short-lived splat', () => {
+    const sim = hunterRoom('ROOM5'), dz = sim.danger;
+    if (dz.spec?.id !== 'spit' || dz.spec.lethal !== false || dz.arrival.size || !dz.aim || dz.ball !== null) return 'missing aim';
+    const { dx, dy, path } = dz.aim;
+    if (Math.abs(Math.hypot(dx, dy) - 1) > 1e-6 || !path.length) return 'missing trajectory';
+    const aim = JSON.stringify(dz.aim), c = sim.contestants[0];
+    c.vx = -dx; c.vy = -dy;
+    runFor(sim, dz.spec.tell);
+    if (JSON.stringify(dz.aim) !== aim || dz.ball?.born !== sim.tick) return 'retargeted';
+    runFor(sim, 0.15);
+    const hits = sim.log.filter((e) => e.type === 'spitHit');
+    if (hits.length !== 1 || hits[0].actor !== c.id || dz.ball?.pop !== hits[0].tick || c.vx * dx + c.vy * dy <= 0 ||
+        Math.abs(Math.hypot(c.vx, c.vy) - c.speed) > 1e-6) return 'bad hit';
+    runFor(sim, 0.4);
+    return (dz.ball === null && sim.aliveCount === 3 && sim.log.filter((e) => e.type === 'spitPop').length === 1 &&
+      !sim.log.some((e) => e.type === 'attackEscape')) || 'lingering or lethal ball';
+  }],
+  ['Arsenal: Spitball bounces off closed bricks, bumpers and hall walls', () => {
+    for (const options of [{ barriers: [makeBarrier(250, 205, 10, 280, null)] },
+      { bumpers: [{ x: 250, y: 270, r: 22 }] }, {}]) {
+      const sim = hunterRoom('ROOM5', options), dz = sim.danger, hall = sim.level.route[0];
+      if (!dz.aim) return 'no trajectory';
+      const predicted = dz.aim.path;
+      for (const c of sim.contestants) c.y = 420;
+      let bounces = 0;
+      for (let i = 0; i < 3 * SIM_HZ; i++) {
+        sim.step();
+        const b = dz.ball;
+        if (!b) continue;
+        if (b.r !== 12 || b.x < hall.x + b.r || b.y < hall.y + b.r ||
+            b.x > hall.x + hall.w - b.r || b.y > hall.y + hall.h - b.r) return 'left hall';
+        for (const e of sim.events) if (e.type === 'spitBounce') {
+          const p = predicted[bounces++];
+          if (!p || p.x !== e.x || p.y !== e.y || bounces > 3) return 'wrong bounce';
+          if (bounces === 1 && options.barriers && e.x > 238) return 'crossed brick';
+          if (bounces === 1 && options.bumpers && e.x >= 250) return 'crossed bumper';
+        }
+        if (b.pop !== null) break;
+      }
+      if (!bounces || !dz.ball?.pop || sim.barriers.some((b) => !b.alive)) return 'no bounce or bad pop';
+    }
+    return true;
+  }],
+  ['Arsenal: Grab holds on contact, drags, parries or releases the last racer', () => {
+    for (const outcome of ['drag', 'parry', 'last']) {
+      const sim = hunterRoom('ROOM11'), dz = sim.danger, c = sim.contestants[0];
+      const pad = dz.pad, front = dz.dist;
+      if (dz.spec?.id !== 'grab' || !pad || !dz.arrival.has(sim.field.idxAt(pad.x, pad.y))) return 'missing pad';
+      const gap = sim.field.dangerAt(pad.x, pad.y) - front;
+      if (gap < 24 || gap > 72) return 'pad out of reach';
+      const { x, y } = pad;
+      c.x = x; c.y = y;
+      runFor(sim, dz.spec.tell);
+      const held = dz.held, caught = sim.log.find((e) => e.type === 'grab');
+      if (dz.phase !== 'hold' || held?.id !== c.id || held.since !== sim.tick || caught?.actor !== c.id ||
+          dz.pad.x !== x || dz.pad.y !== y || held.until - held.since !== Math.round(dz.spec.hold * SIM_HZ)) return 'bad capture';
+      sim.level.config.ivoryParry = true;
+      sim.level.config.parryChance = outcome === 'parry' ? 1 : 0;
+      if (outcome === 'last') for (const other of sim.contestants.slice(1)) sim.kill(other, 'danger', null);
+      while (sim.tick < held.until - 1) {
+        sim.step();
+        if (outcome !== 'last' && (c.x !== caught.x || c.y !== caught.y || dz.dist !== front || !c.alive)) return 'moved while held';
+      }
+      sim.step();
+      if (dz.held || c.alive === (outcome === 'drag') || sim.log.some((e) => e.type === 'attackEscape')) return outcome;
+      if (outcome === 'drag' && (c.deathAttack !== 'grab' || !sim.log.some((e) => e.attack === 'grab' && e.type === 'dangerDeath'))) return 'untagged drag';
+      if (outcome === 'parry' && !sim.log.some((e) => e.attack === 'grab' && e.type === 'parry' && e.tick === held.until)) return 'no parry';
+    }
+    return true;
+  }],
+  ['Arsenal: rescue precedes blade cuts and protects both racers for 0.2 s', () => {
+    for (const armed of [0, 1]) {
+      const sim = hunterRoom('ROOM11'), dz = sim.danger, [a, b] = sim.contestants;
+      if (!dz.pad) return 'no grab';
+      a.x = dz.pad.x; a.y = dz.pad.y;
+      runFor(sim, dz.spec.tell + 0.25);
+      if (!dz.held) return 'not held';
+      const until = dz.held.until;
+      sim.contestants[armed].hasWeapon = true;
+      const touch = () => { b.x = a.x + 11; b.y = a.y; sim.step(); };
+      touch();
+      const e = sim.log.find((e) => e.type === 'rescue');
+      if (e?.actor !== b.id || e.target !== a.id || Math.abs(e.left - (until - sim.tick) * DT) > 1e-6 ||
+          dz.held || dz.freed?.id !== a.id || dz.freed.by !== b.id || dz.freed.tick !== sim.tick) return 'missing rescue';
+      while (sim.tick < e.tick + 0.2 * SIM_HZ - 1) touch();
+      if (sim.aliveCount !== 3 || sim.log.some((e) => e.type === 'attackEscape')) return 'bad immunity or false escape';
+      touch();
+      if (sim.aliveCount !== 2) return 'blade stayed blunt';
+    }
+    return true;
+  }],
+  ['Arsenal: score contacts, especially rescues, not casts or bounces', () => {
+    const cfg = resolveRaceConfig('medium');
+    const { level, result } = generateLevel('SCORE', cfg);
+    const score = (type) => evaluateRace({ ...result, duration: 10, log: [{ type, time: 5 }] }, level, cfg);
+    const quiet = score('attack');
+    if (quiet.score !== score('spitBounce').score) return 'free points for a wall hit';
+    for (const type of ['grab', 'spitHit', 'rescue']) {
+      const beat = score(type);
+      if (beat.penalties.deadAir || beat.parts.tension <= quiet.parts.tension) return type;
+    }
+    return score('rescue').score > score('grab').score || 'rescue not a highlight';
   }],
   ['Hunter rewards rarer escapes and kills, not warnings', () => {
     const cfg = resolveRaceConfig('medium');
@@ -1222,6 +1472,50 @@ export const TESTS = [
     }
     return true;
   }],
+  ['Escape lines: short, in character and never said twice', () => {
+    const seen = new Set();
+    for (const src of [LINES, PHEW]) for (const { id } of CONTESTANTS) for (const lines of Object.values(src[id])) for (const l of lines) seen.add(l.toLowerCase().replace(/[^a-z0-9{}]/g, ''));
+    for (const { id } of CONTESTANTS) {
+      const { case: c } = PERSONAS[id];
+      const cased = (s) => { const r = s.replace(/\{\w+\}/g, ''); return r === (c === 'upper' ? r.toUpperCase() : c === 'lower' ? r.toLowerCase() : r); };
+      for (const [pool, min] of Object.entries({ held: 4, saved: 4, rescuer: 4, wake: 3, way: 2, board: 3, checker: 3, left: 2 })) {
+        if (ESCAPE[id][pool].length < min) return `${id}: ${pool} pool size`;
+        for (const l of ESCAPE[id][pool]) {
+          const key = l.toLowerCase().replace(/[^a-z0-9{}]/g, '');
+          if (seen.has(key) || !cased(l) || /[^\x20-\x7e]/.test(l) || l.replace(/\{\w+\}/g, 'YELLOW').length > 28) return `${id}: ${l}`;
+          seen.add(key);
+        }
+      }
+      if (!cased(PANIC[id]) || PANIC[id].length > (LIMITS[id] || LIMITS.default)) return `${id}: ${PANIC[id]}`;
+    }
+    return true;
+  }],
+  ['Escape moments: a rescue is a dialogue, the finish waking and the wall breaking are always shown', () => {
+    const ids = CONTESTANTS.map((c) => c.id);
+    const log = [{ type: 'grab', actor: 'teal', tick: 500, x: 100, y: 100 }, { type: 'rescue', actor: 'pink', target: 'teal', tick: 600, x: 100, y: 100 },
+      { type: 'finishWakes', tick: 1500, x: 200, y: 40 }, { type: 'passage', tick: 1980, x: 20, y: 400 },
+      { type: 'dangerDeath', actor: 'red', attack: 'grab', tick: 1100, x: 90, y: 200 }, { type: 'dangerDeath', actor: 'blue', attack: 'checkmate', tick: 3000, x: 90, y: 200 },
+      { type: 'finish', actor: 'pink', tick: 4200, x: 5, y: 700, place: 1 }, { type: 'vanLeaves', tick: 4680, x: 5, y: 700 }].sort((a, b) => a.tick - b.tick);
+    const result = { seed: 'VAN', endTick: 4968, log, contestants: ids.map((id) => ({ id })) };
+    const moments = planLastWords(result, 'first');
+    const rescue = moments.find((m) => m.kind === 'rescue'), scenes = moments.filter((m) => m.kind === 'scene').map((m) => m.scene).join();
+    if (!rescue || rescue.id !== 'teal' || rescue.by !== 'pink' || !rescue.cry) return 'no rescue';
+    if (scenes !== 'wake,way') return `scenes ${scenes}`;
+    const has = (id, pool) => moments.some((m) => m.kind === 'death' && m.id === id && ESCAPE[id][pool].includes(m.text));
+    if (!has('red', 'held') || !has('blue', 'checker')) return 'last words of another death';
+    for (const m of moments.filter((x) => x.kind === 'rescue')) {
+      let t = 0; const read = {};
+      for (let i = 0; i < m.clock.costs.length; i++) { const cost = m.clock.costs[i]; for (const b of shotAt(m, m.start + i, 0).bubbles) if (b.age >= 0 && b.age < b.dur) read[b.key] = (read[b.key] || 0) + cost; t += cost; }
+      for (const [key, text] of [['cry', m.cry], ['saved', m.text], ['answer', m.answer]]) if (!(read[key] >= readTime(text) - 0.05)) return `${key}: ${read[key]} s for "${text}"`;
+      if (t > 5) return `rescue takes ${t} s`;
+    }
+    const talks = planTalks(result, moments, { finish: log.find((e) => e.type === 'finish'), memory: { escaped: ['pink'] } });
+    for (const id of ['escape-wake', 'escape-way', 'escape-board', 'escape-left']) if (!talks.some((k) => k.id === id)) return `no ${id}`;
+    const sorted = [...talks].sort((a, b) => a.start - b.start);
+    for (let i = 1; i < sorted.length; i++) if (sorted[i].start < sorted[i - 1].end) return `${sorted[i].id} over ${sorted[i - 1].id}`;
+    for (const k of talks) for (const m of moments) if (k.start < m.end * DT && k.end > m.start * DT) return `${k.id} during ${m.kind}`;
+    return memoryTalks({ escaped: ['pink'] }, ids, 'VAN')[0]?.id.startsWith('van-pink-') || 'the van is forgotten';
+  }],
   ['Talks: every script is short, in character and never speaks for an unknown racer', () => {
     const ids = CONTESTANTS.map((c) => c.id);
     const seen = new Set();
@@ -1264,11 +1558,12 @@ export const TESTS = [
       for (const t of plan) {
         talks++;
         if (/^(grudge|streak|rival|doomed|crown)-/.test(t.id)) remembered++;
-        if (t.start < free || t.end > finish.tick * DT - 3 + 1e-9) return `${t.id} is outside the quiet time`;
+        const last = /^escape-(board|left)$/.test(t.id) ? result.endTick * DT : finish.tick * DT - 3; // the van is the ending
+        if (t.start < free || t.end > last + 1e-9) return `${t.id} is outside the quiet time`;
         if (moments.some((m) => t.start < m.end * DT && t.end > m.start * DT)) return `${t.id} runs into a close-up`;
         for (const l of t.lines) {
           if (l.dur < talkTime(l.text) || l.type > l.dur / 2) return `${t.id}: too fast`;
-          if (out[l.id] <= l.at + l.dur) return `${t.id}: ${l.id} speaks after leaving`;
+          if (out[l.id] <= l.at + l.dur && t.id !== 'escape-board') return `${t.id}: ${l.id} speaks after leaving`; // aboard: talks out of the window
           if (/[{}]/.test(l.text)) return `${t.id}: empty slot`;
           if (talkAt(plan, l.at + 0.01)?.text !== l.text) return `${t.id}: line not shown`;
         }
