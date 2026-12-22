@@ -4,8 +4,9 @@ import { DIFFICULTIES, PRESETS, RACE_DEFAULTS, TOWER, URL_KEYS, resolveRaceConfi
 import { normalizeSeed } from './RNG.js';
 
 const REVERSE = Object.fromEntries(Object.entries(URL_KEYS).map(([k, v]) => [v, k]));
-const LEGACY = { purple: 'classic', decideSecond: false, ivoryParry: false, arsenal: false };
+const LEGACY = { purple: 'classic', decideSecond: false, ivoryParry: false, arsenal: false, escape: 'off' };
 const OPTIONS = {
+  escape: ['off', 'rare', 'on'],
   difficulty: Object.keys(DIFFICULTIES),
   complexity: Object.keys(TOWER.standard.mid),
   barrierDensity: ['low', 'medium', 'high'],
@@ -39,7 +40,8 @@ export function buildQuery(seed, presetId, cfg) {
       if (mode === 'hunter') q.set(short, '2');
       if (mode === 'alive') q.set(short, '1');
     } else {
-      const value = cfg[key] ?? (key === 'arsenal' ? LEGACY.arsenal : base[key]);
+      // A saved config without the newer rules predates them.
+      const value = cfg[key] ?? (key === 'arsenal' || key === 'escape' ? LEGACY[key] : base[key]);
       if (value !== (LEGACY[key] ?? base[key])) q.set(short, encodeValue(value));
     }
   }

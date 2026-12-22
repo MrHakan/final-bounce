@@ -15,7 +15,7 @@ export const ATTACKS = [
   { id: 'eruption', name: 'Eruption', tier: 'legendary', weight: 1, tell: 1.4, strike: 0.65, cooldown: 10, range: 72 },
 ];
 
-const ARSENAL = arsenalTable(ATTACKS);
+export const ARSENAL = arsenalTable(ATTACKS);
 
 export function rollAttack(rng, early, spent) {
   const choices = ATTACKS.slice(0, early ? 2 : spent ? 4 : 5);
@@ -115,7 +115,7 @@ export class Hunter extends DangerZone {
           this.dist + 108 > this.limit) return;
       const early = tick - this.opened < 3 * SIM_HZ;
       const pack = this.racers.filter((c) => c.active).sort((a, b) => a.courseDist - b.courseDist);
-      const spec = this.level.config.arsenal && !early ? rollArsenal(this.rng, ARSENAL, this.spent, pack.length)
+      const spec = this.chaseAttack ? this.chaseAttack(this.rng, pack.length) : this.level.config.arsenal && !early ? rollArsenal(this.rng, ARSENAL, this.spent, pack.length)
         : rollAttack(this.rng, early, this.spent);
       if (spec.id === 'spit') {
         this.aim = aimSpit(this, rear);

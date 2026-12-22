@@ -46,6 +46,13 @@ export function validateStructure(level) {
   // Danger must not start on top of the contestants.
   if (level.params.danger.delay < 0.8) problems.push('danger delay too short');
   if (f.unreachable > f.freeCount * 0.15) problems.push('large unreachable pockets');
+  if (level.escape) {
+    const { field, length, boarding } = level.escape;
+    if (!(length >= 900 && length <= 1100)) problems.push('wing length');
+    if (field.unreachable > field.freeCount * 0.15 || !isFinite(field.distAt(boarding.x + 24, boarding.y + 24))) {
+      problems.push('wing blocked');
+    }
+  }
   return { ok: problems.length === 0, problems };
 }
 
@@ -54,7 +61,7 @@ export function judgeRace(result, cfg) {
   const early = result.contestants.filter((c) => c.deathTime !== null && c.deathTime < 4).length;
   const best = Math.max(...result.contestants.map((c) => c.maxProgress));
   // The extra chase must not reroll a course whose winner was on time.
-  const duration = cfg.raceMode === 'first' && cfg.decideSecond && result.winner
+  const duration = !result.escape && cfg.raceMode === 'first' && cfg.decideSecond && result.winner
     ? result.winTime + PHYSICS.postWinSeconds : result.duration;
   const quality = best * 50 + (result.winner ? 40 : 0) - early * 10 -
     (duration > cfg.maxDuration ? (duration - cfg.maxDuration) : 0) -
@@ -63,7 +70,12 @@ export function judgeRace(result, cfg) {
   if (best < 0.3) return { ok: false, reason: 'nobody progressed', quality };
   if (result.endReason === 'timeout') return { ok: false, reason: 'timeout (stuck race)', quality };
   if (!result.winner) return { ok: false, reason: 'no winner', quality };
-  if (duration > cfg.maxDuration + PHYSICS.postWinSeconds) return { ok: false, reason: `too long (${duration.toFixed(1)}s)`, quality };
+  const e = result.escape;
+  if (e && (result.endReason !== 'van' || !e.boarded.length || !e.wakeTick || !(e.wakeTick < e.breachTick &&
+      e.breachTick < e.chaseTick && e.chaseTick < e.boardTick && e.boardTick <= e.leaveTick))) {
+    return { ok: false, reason: 'incomplete escape', quality: quality - 50 };
+  }
+  if (duration > (e ? 52 : cfg.maxDuration + PHYSICS.postWinSeconds)) return { ok: false, reason: `too long (${duration.toFixed(1)}s)`, quality };
   if (duration < cfg.minDuration) return { ok: false, reason: `too short (${duration.toFixed(1)}s)`, quality };
   return { ok: true, reason: 'ok', quality };
 }

@@ -5,7 +5,10 @@
 // Visual language: dark charcoal surround, pale grey floor with a faint grid,
 // cream walls with thin charcoal outlines, flat saturated squares, a stepped
 // purple field. No glow, no gradients, no decoration without a gameplay job.
-import { VIEW_W, VIEW_H, RENDER_SCALE, CONTESTANTS, contestantById } from '../config/presets.js';
+import { drawUndertow, drawSpit, drawGrab } from './ArsenalArt.js';
+import { drawChecker, drawCheckmate, drawTape, drawBreach, drawVan } from './EscapeArt.js';
+import { PANIC, VAN_WAIT } from '../core/EscapeAct.js';
+import { DT, VIEW_W, VIEW_H, RENDER_SCALE, CONTESTANTS, contestantById } from '../config/presets.js';
 import { TILE } from '../generation/CourseField.js';
 import { PIP } from './Camera.js';
 
@@ -88,10 +91,18 @@ export class Renderer {
   // both cheaper than scaling big pre-rendered bitmaps (a close camera shows
   // only a small window of a tall level) and crisp at any zoom.
   buildStatic(level) {
-    const f = level.field;
+    this.tower = { route: level.route, walls: level.walls, bumpers: level.bumpers, pockets: this.findPockets(level.field, level.route) };
+    // The hidden wing (Escape): nothing of it is drawn before its wall breaks.
+    const w = level.escape, route = w && level.route.concat(w.route);
+    this.opened = w ? { route, walls: w.openWalls, bumpers: level.bumpers.concat(w.bumpers), pockets: this.findPockets(w.field, route) } : null;
+    this.course = this.tower;
+    this.checkerEyes = null;
+  }
+
+  findPockets(f, route) {
     // Sealed pockets (unreachable floor) read as solid: merge them into row runs.
     const pockets = [];
-    for (const c of level.route) {
+    for (const c of route) {
       const tx0 = Math.floor(c.x / TILE), tx1 = Math.ceil((c.x + c.w) / TILE);
       const ty0 = Math.floor(c.y / TILE), ty1 = Math.ceil((c.y + c.h) / TILE);
       for (let ty = ty0; ty < ty1; ty++) {
@@ -103,7 +114,7 @@ export class Renderer {
         }
       }
     }
-    this.pockets = pockets;
+    return pockets;
   }
 
   static overlaps(r, vis) { return r.x < vis.x1 && r.x + r.w > vis.x0 && r.y < vis.y1 && r.y + r.h > vis.y0; }
@@ -112,11 +123,12 @@ export class Renderer {
   drawFloor(vis) {
     const { ctx } = this;
     const level = this.level;
-    const rects = level.route.filter((c) => Renderer.overlaps(c, vis));
+    const { route, pockets } = this.course;
+    const rects = route.filter((c) => Renderer.overlaps(c, vis));
     ctx.fillStyle = PALETTE.floor;
     for (const c of rects) ctx.fillRect(c.x, c.y, c.w, c.h);
     ctx.fillStyle = PALETTE.wall;
-    for (const p of this.pockets) if (Renderer.overlaps(p, vis)) ctx.fillRect(p.x, p.y, p.w, p.h);
+    for (const p of pockets) if (Renderer.overlaps(p, vis)) ctx.fillRect(p.x, p.y, p.w, p.h);
     // Faint square grid, aligned to world space so motion reads as distance.
     ctx.strokeStyle = PALETTE.grid;
     ctx.lineWidth = 0.75;
@@ -145,12 +157,11 @@ export class Renderer {
 
   // Walls and bumpers (above the purple): charcoal outline first, then cream.
   drawWalls(vis) {
-    const { ctx } = this;
-    const level = this.level;
+    const { ctx, course } = this;
     const o = 1.25; // outline width (2.5 px at 1080p)
     const pad = o + 1;
-    const walls = level.walls.filter((w) => w.x - pad < vis.x1 && w.x + w.w + pad > vis.x0 && w.y - pad < vis.y1 && w.y + w.h + pad > vis.y0);
-    const bumps = level.bumpers.filter((b) => b.x + b.r + pad > vis.x0 && b.x - b.r - pad < vis.x1 && b.y + b.r + pad > vis.y0 && b.y - b.r - pad < vis.y1);
+    const walls = course.walls.filter((w) => w.x - pad < vis.x1 && w.x + w.w + pad > vis.x0 && w.y - pad < vis.y1 && w.y + w.h + pad > vis.y0);
+    const bumps = course.bumpers.filter((b) => b.x + b.r + pad > vis.x0 && b.x - b.r - pad < vis.x1 && b.y + b.r + pad > vis.y0 && b.y - b.r - pad < vis.y1);
     ctx.fillStyle = PALETTE.ink;
     for (const w of walls) ctx.fillRect(w.x - o, w.y - o, w.w + 2 * o, w.h + 2 * o);
     for (const b of bumps) { ctx.beginPath(); ctx.arc(b.x, b.y, b.r + o, 0, Math.PI * 2); ctx.fill(); }
@@ -210,14 +221,17 @@ export class Renderer {
   // `main` is false for the inset camera: it shows the eyes but never moves them.
   drawScene(sim, view, a, vis, updateTrails, clock, main = false, parry = null) {
     const { ctx } = this;
-    const level = this.level;
+    const act = sim?.escape?.wakeTick ? sim.escape : null;
+    this.course = act?.breachTick ? this.opened : this.tower;
     this.drawFloor(vis);
     if (sim) {
       this.drawDanger(sim, vis, main);
+      if (act) this.drawFinishMonster(sim, vis, main);
       if (main && parry) this.drawParryRecoil(sim, parry);
       if (view.trails) this.drawTrails(sim, a, updateTrails);
     }
     this.drawWalls(vis);
+    if (act) this.drawWayOut(sim, vis);
     if (sim) {
       this.drawBumperHits(sim);
       this.drawBarriers(sim);
@@ -227,12 +241,37 @@ export class Renderer {
     }
   }
 
+  // The finish line after it woke up, and its two attacks.
+  drawFinishMonster(sim, vis, main) {
+    const { ctx } = this, { checker } = sim.escape, { tick, field } = sim;
+    const at = drawChecker(ctx, sim, field, vis, tick, main, this.checkerEyes);
+    if (main && at) this.checkerEyes = at;
+    if (checker.board && checker.phase !== 'chase') drawCheckmate(ctx, checker, field, tick);
+    if (checker.tape && checker.phase !== 'chase') drawTape(ctx, checker, tick);
+    ctx.globalAlpha = 1;
+  }
+
+  // The wall that bursts, and the van waiting behind the wing.
+  drawWayOut(sim, vis) {
+    const act = sim.escape, wing = this.level.escape, { ctx } = this;
+    const since = (sim.tick - (act.breachTick ?? act.wakeTick + PANIC)) * DT;
+    if (Renderer.overlaps({ x: wing.breach.x - 80, y: wing.breach.y - 40, w: 160, h: 144 }, vis)) drawBreach(ctx, wing, since);
+    if (act.breachTick && Renderer.overlaps({ x: wing.van.x - 220, y: wing.van.y - 40, w: wing.van.w + 440, h: wing.van.h + 60 }, vis)) {
+      drawVan(ctx, wing.van, {
+        t: sim.time, open: !act.leaveTick, boarded: act.boarded,
+        leaving: act.leaveTick ? clamp01((sim.tick - act.leaveTick) * DT / 2.2) : 0,
+        left: act.boardTick && !act.leaveTick ? Math.max(0, (act.boardTick + VAN_WAIT - sim.tick) * DT) : null,
+      });
+    }
+    ctx.globalAlpha = 1;
+  }
+
   // Stepped 4 px purple recoil dent and flying purple chunks when Ivory slaps the flood.
   drawParryRecoil(sim, parry) {
     const dt = parry.hit;
     if (dt < 0 || dt > 1.25) return;
     const { ctx } = this;
-    const f = this.level.field, dz = sim.danger;
+    const f = sim.field, dz = sim.danger;
     const ix = parry.worldX, iy = parry.worldY;
     const dx = parry.dirX, dy = parry.dirY;
     const cx = ix + dx * 6, cy = iy + dy * 6;
@@ -476,7 +515,9 @@ export class Renderer {
     ctx.globalAlpha = 1;
   }
 
-  drawAttack(dz, tick = 0) {
+  drawAttack(dz, tick = 0, sim = null) {
+    const extra = dz.spec && { undertow: drawUndertow, spit: drawSpit, grab: drawGrab }[dz.spec.id];
+    if (extra) { extra(this.ctx, dz, dz.field, tick, sim?.contestants); this.ctx.globalAlpha = 1; return; }
     if (!dz.arrival || !dz.arrival.size || !dz.spec) return;
     if (dz.phase === 'recover' && dz.recede <= 0) return;
     const data = this.attackCache(dz);
@@ -1729,8 +1770,11 @@ export class Renderer {
       }
       if (d < 32) lair = { x, y: y + 12 };
     }
-    if (d <= 0) { this.eyesFrame(sim, main, lair); return; }
-    const f = this.level.field;
+    // Once the finish is awake the flood has two arms: ask the act, not the field.
+    const act = sim.escape?.wakeTick ? sim.escape : null;
+    if (d <= 0 && !act) { this.eyesFrame(sim, main, lair); return; }
+    const f = sim.field;
+    const at = act ? (i) => d - act.purpleDepth(i, dz) : (i) => f.danger[i];
     const cols = f.cols;
     const viewTop = Math.max(0, Math.floor(vis.y0 / TILE) - 1);
     const viewBot = Math.min(f.rows, Math.ceil(vis.y1 / TILE) + 1);
@@ -1747,7 +1791,7 @@ export class Renderer {
         for (let tx = colL; tx <= colR; tx++) {
           let on = false;
           if (tx < colR) {
-            const i = row + tx, v = f.danger[i];
+            const i = row + tx, v = at(i);
             on = f.floor[i] === 1 && v < hi && v >= lo;
           }
           if (on && run < 0) run = tx;
@@ -1764,8 +1808,8 @@ export class Renderer {
     drawRuns(-Infinity, d - band);
     ctx.fillStyle = PALETTE.purpleEdge;
     drawRuns(d - band, d);
-    if (dz.spec && (tell || dz.phase === 'strike' || dz.phase === 'recover')) {
-      this.drawAttack(dz, sim.tick);
+    if (dz.spec && (tell || dz.phase === 'strike' || dz.phase === 'hold' || dz.phase === 'recover')) {
+      this.drawAttack(dz, sim.tick, sim);
     } else if (tell || surge) {
       // Shade the floor it is about to take (darker as the tell charges), then
       // a solid stepped line where it stops. 6 px keeps diagonal lines unbroken.
@@ -1788,7 +1832,7 @@ export class Renderer {
     const st = this.eyes;
     let best = Infinity, ex, ey, cur = Infinity;
     for (let ty = viewTop; ty < viewBot; ty++) for (let tx = colL; tx < colR; tx++) {
-      const i = ty * cols + tx, depth = d - f.danger[i];
+      const i = ty * cols + tx, depth = d - at(i);
       if (depth < 20 || depth > 56 || !f.free[i]) continue;
       const x = tx * TILE + 2, y = ty * TILE;
       const cost = (x - target.x) ** 2 + (y - target.y) ** 2 + 8 * (depth - 36) ** 2;
@@ -1796,8 +1840,8 @@ export class Renderer {
       if ((cost >= best && !isCur) || !f.free[i - cols * 2 - 3] || !f.free[i - cols * 2 + 3] ||
           !f.free[i + cols - 3] || !f.free[i + cols + 3]) continue;
       // A bend can put a corner of the face ahead of the solid front.
-      if (f.danger[i - cols * 2 - 4] >= d - 4 || f.danger[i - cols * 2 + 4] >= d - 4 ||
-          f.danger[i + cols - 4] >= d - 4 || f.danger[i + cols + 4] >= d - 4) continue;
+      if (at(i - cols * 2 - 4) >= d - 4 || at(i - cols * 2 + 4) >= d - 4 ||
+          at(i + cols - 4) >= d - 4 || at(i + cols + 4) >= d - 4) continue;
       if (sim.barriers.some((b) => b.alive && x + 20 > b.x && x - 20 < b.x + b.w && y + 12 > b.y && y - 12 < b.y + b.h)) continue;
       if (isCur) cur = cost;
       if (cost < best) { best = cost; ex = x; ey = y; }
@@ -2019,6 +2063,7 @@ export class Renderer {
 
   drawContestants(sim, a, view) {
     const { ctx } = this;
+    const aboard = sim.escape?.boarded; // drawn in the windows of the van
     // Eliminated: short fade, then gone (optional small marker).
     for (const c of sim.contestants) {
       if (c.alive) continue;
@@ -2043,7 +2088,7 @@ export class Renderer {
       }
     }
     for (const c of sim.contestants) {
-      if (!c.alive) continue;
+      if (!c.alive || aboard?.includes(c.id)) continue;
       const x = c.px + (c.x - c.px) * a, y = c.py + (c.y - c.py) * a;
       const s = c.size;
       // Hard 1px drop shadow, just enough to lift the square off the floor.
@@ -2216,7 +2261,7 @@ export class Renderer {
       const banner = hasPres ? pres.attackBanner : (dz.spec && view.textOverlays && !pres?.parry && !pres?.lastWords && !pres?.lastWordsList?.length && !(pres?.closeCall && !pres.closeCall.bracketsOnly) && !pres?.hook && !pres?.talk && !pres?.callouts?.length ? { name: dz.spec.name, tier } : null);
       if (banner && view.textOverlays) {
         const bColor = TIER_COLOR[banner.tier] || tierColor;
-        this.richText([[`PURPLE: ${banner.name.toUpperCase()}  `, PALETTE.text], [banner.tier.toUpperCase(), bColor]],
+        this.richText([[`${banner.who || 'PURPLE'}: ${banner.name.toUpperCase()}  `, PALETTE.text], [banner.tier.toUpperCase(), bColor]],
           x, 130, { size: 21 });
       }
     }
@@ -2345,6 +2390,7 @@ export class Renderer {
     if (pres.talk) this.drawTalk(pres.talk);
     if (pres.parry) this.drawParryScreen(pres.parry);
     if (pres.closeCall) this.drawCloseCall(pres.closeCall);
+    if (pres.scene) this.drawSceneStamp(pres.scene);
     const avoidRects = [];
     if (pres.parry && pres.parry.hit >= -0.02 && pres.parry.hit < pres.parry.stampDur) {
       avoidRects.push({ x0: 44, y0: 126, x1: VIEW_W - 44, y1: 258 });
@@ -2607,6 +2653,25 @@ export class Renderer {
   //   cc.label, cc.name, cc.color : 'DODGED THE LASH', the racer's name and colour
   //   cc.tier : tier of the escaped attack (TIER_COLOR); cc.age, cc.dur : seconds since the miss / on screen
   //   cc.x, cc.y, cc.size : the racer on screen (logical px); cc.targets : optional list for multi-escapers
+  // "THE FINISH WOKE UP" / "SECRET WAY OUT": big words between two checkered strips.
+  drawSceneStamp(s) {
+    if (s.age < 0 || s.age >= s.dur) return;
+    const { ctx } = this, cx = VIEW_W / 2, y = 176;
+    const alpha = clamp01((s.dur - s.age) / 0.2), inT = clamp01(s.age / 0.12), w = Math.round(VIEW_W * ease(inT) / 12) * 12;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = PALETTE.ink;
+    ctx.fillRect(cx - w / 2, y - 42, w, 84);
+    for (let i = 0; i < w / 12; i++) {
+      ctx.fillStyle = i % 2 ? PALETTE.checkA : PALETTE.checkB;
+      ctx.fillRect(cx - w / 2 + i * 12, y - 42, 12, 8);
+      ctx.fillStyle = i % 2 ? PALETTE.checkB : PALETTE.checkA;
+      ctx.fillRect(cx - w / 2 + i * 12, y + 34, 12, 8);
+    }
+    ctx.globalAlpha = alpha * inT;
+    this.text(s.title, cx, y, { size: 40 + 10 * (1 - ease(inT)), align: 'center', outline: 4, spacing: 1.5, color: PALETTE.text });
+    ctx.globalAlpha = 1;
+  }
+
   drawCloseCall(cc) {
     if (cc.age < 0 || cc.age >= cc.dur) return;
     const { ctx } = this;
@@ -2618,10 +2683,10 @@ export class Renderer {
       ctx.save();
       ctx.globalAlpha = alpha * ease(inT);
       ctx.translate(cx, 172); ctx.scale(k, k); ctx.translate(-cx, -172);
-      this.text('CLOSE CALL!', cx, 172, { size: 42, align: 'center', outline: 5, spacing: 2, color: tint });
+      this.text(cc.stamp || 'CLOSE CALL!', cx, 172, { size: 42, align: 'center', outline: 5, spacing: 2, color: tint });
       ctx.restore();
       ctx.globalAlpha = alpha * clamp01((cc.age - 0.08) / 0.1);
-      this.richText([[cc.name, cc.color], [' ' + cc.label, PALETTE.text]], cx, 206, { size: 20, outline: 4 });
+      this.richText(cc.parts || [[cc.name, cc.color], [' ' + cc.label, PALETTE.text]], cx, 206, { size: 20, outline: 4 });
     }
     // Brackets close onto each escaper, flat 4 px arms with an ink edge.
     const targets = cc.targets?.length ? cc.targets : [cc];

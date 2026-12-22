@@ -151,6 +151,8 @@ export const SOUNDS = {
       const cue = {
         lash: [330, 980, 1, 0.48], jaws: [180, 96, 2, 0.18],
         wave: [65, 240, 1, 0.92], eruption: [84, 280, 3, 0.22],
+        undertow: [240, 70, 1, 0.55], spit: [110, 420, 1, 0.62], grab: [140, 210, 2, 0.24],
+        checkmate: [220, 220, 3, 0.12], tape: [520, 760, 2, 0.16],
       }[attack];
       if (!Array.isArray(cue)) return 0;
       const [freq, to, pulses, rise] = cue;
@@ -167,6 +169,8 @@ export const SOUNDS = {
       const cue = {
         lash: [2800, 0.16, 0.1], jaws: [1700, 0.24, 0.13],
         wave: [750, 0.45, 0.16], eruption: [440, 0.6, 0.18],
+        undertow: [420, 0.9, 0.12], spit: [1300, 0.2, 0.14], grab: [900, 0.18, 0.15],
+        checkmate: [520, 0.3, 0.2], tape: [2400, 0.1, 0.07],
       }[attack];
       if (!Array.isArray(cue)) return 0;
       const [freq, decay, gain] = cue;
@@ -210,6 +214,58 @@ export const SOUNDS = {
       tone(e, t + 0.02, { type: 'sine', freq: 140, to: 42, attack: 0.005, decay: 0.28, gain: 0.32 });
       [587.33, 880, 1174.66].forEach((f, i) => tone(e, t + 0.09 + i * 0.045, { type: 'triangle', freq: f, decay: 0.22, gain: 0.12 }));
       return 0.45;
+    },
+  },
+  rescue: {
+    // A wet pop, then two happy notes up.
+    throttle: 0.3, priority: true,
+    play(e, t) {
+      noise(e, t, { type: 'bandpass', freq: 900, q: 2, to: 2600, attack: 0.002, decay: 0.09, gain: 0.2 });
+      tone(e, t, { type: 'sine', freq: 180, to: 520, decay: 0.12, gain: 0.16 });
+      [659.25, 987.77].forEach((f, i) => tone(e, t + 0.1 + i * 0.08, { type: 'triangle', freq: f, decay: 0.18, gain: 0.1 }));
+      return 0.38;
+    },
+  },
+  splat: {
+    throttle: 0.08,
+    play(e, t, { big }) {
+      noise(e, t, { type: 'lowpass', freq: big ? 1400 : 800, to: 260, decay: big ? 0.18 : 0.08, gain: big ? 0.2 : 0.09 });
+      return tone(e, t, { type: 'sine', freq: big ? 260 : 190, to: 70, decay: big ? 0.16 : 0.08, gain: big ? 0.16 : 0.07 });
+    },
+  },
+  finishWakes: {
+    // Two hard stamps and a sour chord: the opposite of the finish fanfare.
+    throttle: 1, priority: true,
+    play(e, t) {
+      [0, 0.22].forEach((d) => { tone(e, t + d, { type: 'square', freq: 98, to: 46, decay: 0.2, gain: 0.16 }); noise(e, t + d, { type: 'lowpass', freq: 500, decay: 0.12, gain: 0.2 }); });
+      [261.63, 277.18, 369.99].forEach((f) => tone(e, t + 0.44, { type: 'sawtooth', freq: f, to: f * 0.94, attack: 0.02, decay: 0.75, gain: 0.05 }));
+      return 1.25;
+    },
+  },
+  wallBreak: {
+    throttle: 1, priority: true,
+    play(e, t) {
+      noise(e, t, { type: 'lowpass', freq: 1800, to: 180, attack: 0.002, decay: 0.55, gain: 0.34 });
+      tone(e, t, { type: 'sine', freq: 120, to: 36, decay: 0.4, gain: 0.3 });
+      [392, 523.25, 783.99].forEach((f, i) => tone(e, t + 0.4 + i * 0.09, { type: 'triangle', freq: f, decay: 0.24, gain: 0.1 }));
+      return 0.9;
+    },
+  },
+  tapeSnap: {
+    throttle: 0.2, priority: true,
+    play(e, t) {
+      noise(e, t, { type: 'highpass', freq: 2200, decay: 0.07, gain: 0.2 });
+      return tone(e, t, { type: 'triangle', freq: 880, to: 220, decay: 0.28, gain: 0.14 });
+    },
+  },
+  vanLeaves: {
+    // Beep-beep, then the old engine.
+    throttle: 1, priority: true,
+    play(e, t) {
+      [0, 0.2].forEach((d) => [349.23, 440].forEach((f) => tone(e, t + d, { type: 'square', freq: f, attack: 0.008, decay: 0.13, gain: 0.06 })));
+      tone(e, t + 0.42, { type: 'sawtooth', freq: 58, to: 132, attack: 0.1, decay: 1.5, gain: 0.1 });
+      noise(e, t + 0.42, { type: 'lowpass', freq: 300, to: 700, attack: 0.1, decay: 1.4, gain: 0.1 });
+      return 2;
     },
   },
   finish: {

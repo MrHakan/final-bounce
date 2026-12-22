@@ -1,6 +1,7 @@
 // Deterministic self-tests. Runs in Node (tests/run-tests.mjs, CI) and in the
 // browser (developer panel). No DOM required.
 import { generateLevel } from '../generation/LevelGenerator.js';
+import { rollsEscape } from '../generation/EscapeWing.js';
 import { validateStructure } from '../generation/LevelValidator.js';
 import { evaluateRace } from '../generation/EntertainmentEvaluator.js';
 import { buildCourseField } from '../generation/CourseField.js';
@@ -134,6 +135,85 @@ export const TESTS = [
       const level = generateLevel('XL-STUDIO', cfg).level;
       if (!level || !validateStructure(level).ok || level.route.length !== halls || !level.weapon ||
           !['SWITCHYARD', 'GALLERY'].every((kind) => level.route.some((hall) => hall.kind === kind))) return complexity;
+    }
+    return true;
+  }],
+  ['Escape: rare is a pure one-in-twenty seed roll', () => {
+    const cfg = resolveRaceConfig('medium');
+    let hits = 0;
+    for (let i = 0; i < 10000; i++) {
+      const seed = 'ESC' + i, hit = rollsEscape(seed, cfg);
+      if (hit !== new RNG(seed + '/escape').chance(0.05) || hit !== rollsEscape(seed, { ...cfg, racers: 8 })) return seed;
+      if (hit) hits++;
+    }
+    return (hits > 400 && hits < 600) || `${hits}/10000`;
+  }],
+  ['Escape: two fronts, a safe passage, then boarding at 30, 59.94 and 144 fps', () => {
+    const cfg = resolveRaceConfig('medium', { racers: 8, escape: 'on' });
+    const { level, result: r, accepted } = generateLevel('ESC51', cfg);
+    const e = r?.escape;
+    if (!accepted || !e || r.endReason !== 'van' || !e.boarded.length) return 'no van';
+    if (e.breachTick !== e.wakeTick + 432 || e.chaseTick <= e.breachTick || e.chaseTick > e.breachTick + 480 ||
+        e.boardTick <= e.chaseTick || e.leaveTick < e.boardTick || e.leaveTick > e.boardTick + 720 ||
+        r.endTick !== e.leaveTick + 288) return 'bad timing';
+    if (e.boarded.join() !== r.finishOrder.join() || e.boarded[0] !== r.winner ||
+        e.boarded.some((id, k) => r.contestants.find((c) => c.id === id).place !== k + 1)) return 'places';
+    if (r.contestants.some((c) => c.alive && !c.finished) && e.leaveTick !== e.boardTick + 720) return 'left early';
+    for (const event of r.log) {
+      if (['kill', 'dangerDeath'].includes(event.type) && ((event.tick >= e.wakeTick && event.tick < e.chaseTick) ||
+          event.tick > e.leaveTick)) return `unsafe tick ${event.tick}`;
+    }
+    for (const fps of [30, 59.94, 144]) {
+      const sim = new Simulation(level), phases = ['calm'];
+      let acc = 0;
+      while (!sim.ended && sim.time < 55) {
+        acc += 1 / fps;
+        while (acc >= DT && !sim.ended) {
+          sim.step(); acc -= DT;
+          if (phases.at(-1) !== sim.escape.phase) phases.push(sim.escape.phase);
+          if (sim.field !== (sim.tick < e.breachTick ? level.field : level.escape.field)) return 'wrong field';
+        }
+      }
+      if (phases.join() !== 'calm,awake,open,chase,leaving' || JSON.stringify(sim.result()) !== JSON.stringify(r)) return `${fps} fps`;
+    }
+    return true;
+  }],
+  ['Escape: only eligible seeds roll, with a separate, reachable wing', () => {
+    const cfg = resolveRaceConfig('medium', { racers: 8, validateRace: false });
+    const { level } = generateLevel('ESC51', cfg);
+    if (!level?.escape) return 'missing wing';
+    const { breach, field, boarding, route } = level.escape;
+    const x = breach.x + breach.w / 2, y = breach.y + breach.h / 2;
+    const length = field.distF[field.idxAt(x, y)];
+    if (!(length >= 900 && length <= 1100) || breach.h !== 64 || route.length !== 4 ||
+        !isFinite(field.distAt(boarding.x + 24, boarding.y + 24)) || isFinite(level.field.distAt(x, y))) return 'bad connection';
+    for (const change of [{ purple: 'alive' }, { mapLength: 'long' }, { raceMode: 'survivors' }]) {
+      if (generateLevel('ESC51', { ...cfg, escape: 'on', ...change }).level.escape) return 'ineligible escape';
+    }
+    return true;
+  }],
+  ['Escape: new links round-trip; old links keep the 7262315 tower outcomes', () => {
+    const read = (query) => resolveRaceConfig('medium', parseQuery(query).overrides);
+    if (read('').escape !== 'rare' || read('?seed=ESC51&p=2').escape !== 'off') return 'wrong default';
+    for (const escape of ['off', 'rare', 'on']) {
+      const query = buildQuery('ESC51', 'medium', resolveRaceConfig('medium', { escape }));
+      if (read(query).escape !== escape) return query;
+    }
+    for (const [seed, racers, winner, end, order, deaths] of [
+      ['B-OLD-0', 4, 'green', 3868, ['green'], [null, 3392, 3413, 2040]],
+      ['B-OLD-1', 8, 'red', 3590, ['red', 'blue'], [2826, 2841, 1012, null, null, null, 2845, null]],
+      ['B-OLD-2', 4, 'blue', 3500, ['blue', 'yellow'], [null, null, 1351, 1761]],
+      ['B-OLD-3', 8, 'red', 5056, ['red', 'orange', 'pink'], [null, 3938, null, 4274, null, 4268, null, 2142]],
+      ['B-OLD-4', 4, 'yellow', 2888, ['yellow', 'blue', 'green'], [null, 1432, null, null]],
+      ['B-OLD-5', 8, 'orange', 4948, ['orange', 'ivory'], [null, 4811, 4190, 2202, 3093, null, 2198, 1968]],
+    ]) {
+      const cfg = read(`?seed=${seed}&n=${racers}&p=2&s2=1&ip=1`);
+      const { result: r, level } = generateLevel(seed, cfg);
+      const ticks = r.contestants.map((c) => c.deathTime === null ? null : Math.round(c.deathTime * SIM_HZ));
+      if (r.escape !== null || level.escape !== null || r.winner !== winner || r.endTick !== end ||
+          r.finishOrder.join() !== order.join() || JSON.stringify(ticks) !== JSON.stringify(deaths)) return seed;
+      const rare = generateLevel(seed, { ...cfg, escape: 'rare' });
+      if (fingerprint(rare.level) !== fingerprint(level) || JSON.stringify(rare.result) !== JSON.stringify(r)) return `miss changed ${seed}`;
     }
     return true;
   }],
@@ -557,7 +637,7 @@ export const TESTS = [
       [...Array(6)].map((_, i) => [`LW${i * 61}`, 'alive']), [['CC78', 'hunter'], ['CC26', 'hunter']]);
     let total = 0;
     for (const [seed, purple] of runs) {
-      const { level, result } = generateLevel(seed, resolveRaceConfig('short', { purple }));
+      const { level, result } = generateLevel(seed, resolveRaceConfig('short', { purple, arsenal: false, escape: 'off' }));
       const before = JSON.stringify(result);
       const calls = findCloseCalls(result, level);
       if (JSON.stringify(result) !== before || JSON.stringify(findCloseCalls(result, level)) !== JSON.stringify(calls)) {
@@ -582,7 +662,7 @@ export const TESTS = [
   ['Close calls: highest-priority close calls get readable shots, right pool, non-overlapping', () => {
     const phew = (id, pool, by) => PHEW[id][pool].map((s) => formatLine(PERSONAS[id], s, by));
     const plan = (seed, purple, raceMode = 'first') => {
-      const { level, result } = generateLevel(seed, resolveRaceConfig('short', { purple, raceMode }));
+      const { level, result } = generateLevel(seed, resolveRaceConfig('short', { purple, raceMode, arsenal: false, escape: 'off' }));
       return { result, calls: findCloseCalls(result, level), moments: planLastWords(result, raceMode, level) };
     };
     // CC78: rare jaws (blue) and blade dodge (green) keep readable shots; overlapping lower-priority lunge yields.
@@ -666,7 +746,7 @@ export const TESTS = [
     for (const n of ['03', '14', '31', '58', '01', '02', '04', '05']) {
       const seed = `S1D2-${n}`;
       const game = new Game({ getContext: () => null }, new EventBus());
-      const gen = game.generate(seed, resolveRaceConfig('medium', { purple: 'hunter', racers: 8 }), 'medium');
+      const gen = game.generate(seed, resolveRaceConfig('medium', { purple: 'hunter', racers: 8, escape: 'off' }), 'medium');
       const due = gen.result.log.filter((e) => e.type === 'finish').slice(0, 2);
       game.restart();
       let prev = null;
@@ -857,7 +937,7 @@ export const TESTS = [
     return want.every((w) => stamps.has(w)) || `saw ${[...stamps]}`;
   }],
   ...['alive', 'hunter'].map((purple) => [`${purple} is deterministic at 30, 59.94 and 144 fps`, () => {
-    const lvl = generateLevel('FPS001', resolveRaceConfig('short', { purple })).level;
+    const lvl = generateLevel('FPS001', resolveRaceConfig('short', { purple, arsenal: false, escape: 'off' })).level;
     const run = (frameDt) => {
       const sim = new Simulation(lvl); let acc = 0; let guard = 0;
       while (!sim.ended && guard++ < 1e6) { acc += frameDt; while (acc >= DT && !sim.ended) { sim.step(); acc -= DT; } }
@@ -1416,7 +1496,7 @@ export const TESTS = [
       { type: 'finishWakes', tick: 1500, x: 200, y: 40 }, { type: 'passage', tick: 1980, x: 20, y: 400 },
       { type: 'dangerDeath', actor: 'red', attack: 'grab', tick: 1100, x: 90, y: 200 }, { type: 'dangerDeath', actor: 'blue', attack: 'checkmate', tick: 3000, x: 90, y: 200 },
       { type: 'finish', actor: 'pink', tick: 4200, x: 5, y: 700, place: 1 }, { type: 'vanLeaves', tick: 4680, x: 5, y: 700 }].sort((a, b) => a.tick - b.tick);
-    const result = { seed: 'VAN', endTick: 4872, log, contestants: ids.map((id) => ({ id })) };
+    const result = { seed: 'VAN', endTick: 4968, log, contestants: ids.map((id) => ({ id })) };
     const moments = planLastWords(result, 'first');
     const rescue = moments.find((m) => m.kind === 'rescue'), scenes = moments.filter((m) => m.kind === 'scene').map((m) => m.scene).join();
     if (!rescue || rescue.id !== 'teal' || rescue.by !== 'pink' || !rescue.cry) return 'no rescue';
@@ -1478,11 +1558,12 @@ export const TESTS = [
       for (const t of plan) {
         talks++;
         if (/^(grudge|streak|rival|doomed|crown)-/.test(t.id)) remembered++;
-        if (t.start < free || t.end > finish.tick * DT - 3 + 1e-9) return `${t.id} is outside the quiet time`;
+        const last = /^escape-(board|left)$/.test(t.id) ? result.endTick * DT : finish.tick * DT - 3; // the van is the ending
+        if (t.start < free || t.end > last + 1e-9) return `${t.id} is outside the quiet time`;
         if (moments.some((m) => t.start < m.end * DT && t.end > m.start * DT)) return `${t.id} runs into a close-up`;
         for (const l of t.lines) {
           if (l.dur < talkTime(l.text) || l.type > l.dur / 2) return `${t.id}: too fast`;
-          if (out[l.id] <= l.at + l.dur) return `${t.id}: ${l.id} speaks after leaving`;
+          if (out[l.id] <= l.at + l.dur && t.id !== 'escape-board') return `${t.id}: ${l.id} speaks after leaving`; // aboard: talks out of the window
           if (/[{}]/.test(l.text)) return `${t.id}: empty slot`;
           if (talkAt(plan, l.at + 0.01)?.text !== l.text) return `${t.id}: line not shown`;
         }

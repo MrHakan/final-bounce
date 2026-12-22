@@ -16,6 +16,7 @@ const CFG_FIELDS = {
   racers: ['cfgRacers', 'number'],
   difficulty: ['cfgDifficulty', 'select'],
   raceMode: ['cfgRaceMode', 'select'],
+  escape: ['cfgEscape', 'buttons'],
   decideSecond: ['cfgDecideSecond', 'buttons'],
   ivoryParry: ['cfgIvoryParry', 'buttons'],
   complexity: ['cfgComplexity', 'select'],
@@ -34,7 +35,7 @@ const CFG_FIELDS = {
 
 function markButtons(group, value) {
   for (const button of group.querySelectorAll('button')) {
-    const selected = (button.value === '1') === value;
+    const selected = button.value === (typeof value === 'boolean' ? String(+value) : value);
     button.classList.toggle('on', selected);
     button.setAttribute('aria-pressed', String(selected));
   }
@@ -264,7 +265,7 @@ export class CreatorPanel {
       el.addEventListener(event, (e) => {
         if (kind === 'buttons') {
           if (!e.target.matches('button')) return;
-          this.draftConfig[key] = e.target.value === '1';
+          this.draftConfig[key] = key === 'escape' ? e.target.value : e.target.value === '1';
           markButtons(el, this.draftConfig[key]);
         } else if (kind === 'check') this.draftConfig[key] = el.checked;
         else if (kind === 'range' || kind === 'number') this.draftConfig[key] = Number(el.value);

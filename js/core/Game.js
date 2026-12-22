@@ -49,6 +49,13 @@ export const EVENT_MAP = {
   spitHit: 'danger:spitHit',
   spitPop: 'danger:spitPop',
   parry: 'danger:parry',
+  finishWakes: 'escape:wake',
+  checkerBreaks: 'escape:checkerBreaks',
+  passage: 'escape:passage',
+  checkTell: 'danger:attackTell',
+  check: 'danger:attack',
+  tapeHit: 'escape:tapeHit',
+  vanLeaves: 'escape:vanLeaves',
   finish: 'contestant:finish',
   leadChange: 'race:leadChange',
   antiStuck: 'debug:antiStuck',
@@ -69,9 +76,10 @@ export const PARRIED = {
   wave: 'PARRIED THE TIDAL WAVE', eruption: 'PARRIED THE ERUPTION', surge: 'PARRIED THE SURGE',
 };
 
-export function courseBounds(level) {
+// `open`: with the hidden wing, once its wall is broken.
+export function courseBounds(level, open = false) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const c of level.route) { x0 = Math.min(x0, c.x); y0 = Math.min(y0, c.y); x1 = Math.max(x1, c.x + c.w); y1 = Math.max(y1, c.y + c.h); }
+  for (const c of open && level.escape ? level.route.concat(level.escape.route) : level.route) { x0 = Math.min(x0, c.x); y0 = Math.min(y0, c.y); x1 = Math.max(x1, c.x + c.w); y1 = Math.max(y1, c.y + c.h); }
   const m = 6;
   return { x: x0 - m, y: y0 - m, w: x1 - x0 + 2 * m, h: y1 - y0 + 2 * m };
 }
@@ -210,6 +218,7 @@ export class Game {
     this.tickDt = DT;
     this.camera.shakeAmp = 0;
     this.camera.shakePhase = 0;
+    this.camera.bounds = courseBounds(this.level);
     this.camera.pip = null;
     this.camera.resetShot();
     this.camera.closeCam = this.view.closeCam;
@@ -363,10 +372,12 @@ export class Game {
     this.calloutQueue = this.calloutQueue.filter((q) => q.wait < 2.2);
 
     const dz = this.sim?.danger;
-    const atkActive = !!(dz && !this.sim.ended && dz.spec && (dz.phase === 'tell' || dz.phase === 'surge' || dz.phase === 'strike'));
+    const checker = this.sim?.escape?.checker;
+    const atk = checker?.spec ? checker : dz, who = atk === dz ? 'PURPLE' : 'FINISH';
+    const atkActive = !!(atk && !this.sim.ended && atk.spec && (atk.phase === 'tell' || atk.phase === 'surge' || atk.phase === 'strike'));
     if (this.attackBanner) {
       this.attackBanner.age += dt;
-      const sameAttack = atkActive && dz.start === this.attackBanner.start;
+      const sameAttack = atkActive && atk.start === this.attackBanner.start;
       if (this.moment || this.talkLine || this.sim?.ended || (this.attackBanner.age >= this.attackBanner.dur && !sameAttack)) {
         this.attackBanner = null;
       }
@@ -393,16 +404,16 @@ export class Game {
     }
 
     // 2. HUD attack subtitle (only when screen is completely free and no moment is imminent).
-    if (atkActive && dz.start !== this.seenAttackStart) {
+    if (atkActive && atk.start !== this.seenAttackStart) {
       if (this.momentSoon(1.5)) {
-        this.seenAttackStart = dz.start;
+        this.seenAttackStart = atk.start;
       } else if (screenFree && gapOk) {
-        const text = `PURPLE: ${dz.spec.name} ${dz.spec.tier}`;
+        const text = `${who}: ${atk.spec.name} ${atk.spec.tier}`;
         this.attackBanner = {
-          start: dz.start, name: dz.spec.name, tier: dz.spec.tier,
+          who, start: atk.start, name: atk.spec.name, tier: atk.spec.tier,
           age: 0, dur: Math.max(1.25, readTime(text)),
         };
-        this.seenAttackStart = dz.start;
+        this.seenAttackStart = atk.start;
         this.lastTextStartT = this.goT;
       }
     }
@@ -531,6 +542,41 @@ export class Game {
         P.burst(e.x, e.y, '#9468d8', 8, 105, 0.5, 3.0);
         if (shake) cam.shake(4);
         break;
+      case 'grab':
+        P.burst(e.x, e.y, '#9468d8', 6, 70, 0.4, 2.6);
+        break;
+      case 'rescue':
+        P.burst(e.x, e.y, def.color, 6, 90, 0.45, 2.6);
+        P.burst(e.x, e.y, '#9468d8', 8, 100, 0.45, 2.8);
+        if (shake) cam.shake(2.5);
+        break;
+      case 'spitBounce':
+        P.burst(e.x, e.y, '#9468d8', 3, 50, 0.3, 2);
+        break;
+      case 'spitHit':
+        P.burst(e.x, e.y, '#9468d8', 8, 95, 0.45, 2.8);
+        if (shake) cam.shake(2);
+        break;
+      case 'finishWakes':
+        if (shake) cam.shake(3);
+        break;
+      case 'checkerBreaks':
+        P.burst(e.x, e.y, '#8f99a7', 10, 110, 0.5, 3);
+        P.burst(e.x, e.y, '#f1f1ee', 6, 90, 0.45, 2.6);
+        if (shake) cam.shake(4);
+        break;
+      case 'passage':
+        this.camera.bounds = courseBounds(this.level, true);
+        P.burst(e.x, e.y, '#ece8df', 14, 130, 0.6, 3.4);
+        if (shake) cam.shake(5);
+        break;
+      case 'check':
+        if (e.attack === 'checkmate' && shake) cam.shake(3);
+        break;
+      case 'tapeHit':
+        P.burst(e.x, e.y, '#f1f1ee', 8, 90, 0.5, 2.6);
+        if (shake) cam.shake(2);
+        break;
       case 'weaponBreak':
         P.burst(e.x, e.y, '#e7eaee', 5, 60, 0.35, 2);
         this.callout([['THE BLADE BROKE', WHITE]], 1.25, 1);
@@ -574,6 +620,7 @@ export class Game {
     if (!this.moment || !this.shot) return null;
     const m = this.moment;
     const s = this.shot;
+    if (m.kind === 'scene') return { cx: m.x, cy: m.y, zoom: m.zoom, key: 'scene:' + m.scene };
     const active = (s.bubbles || []).filter((b) => b && b.text && b.age >= 0 && b.age < b.dur);
     if (active.length) {
       const seen = new Set();
@@ -590,7 +637,7 @@ export class Game {
       cx /= speakers.length; cy /= speakers.length;
       let zoom;
       if (speakers.length === 1) {
-        zoom = m.kind === 'parry' ? 4.6 : m.kind === 'near' ? 2.6 : m.kind === 'group' ? Math.min(3.4, m.zoom || 3.35) : 3.8;
+        zoom = m.kind === 'parry' ? 4.6 : m.kind === 'near' ? 2.6 : m.kind === 'rescue' ? m.zoom : m.kind === 'group' ? Math.min(3.4, m.zoom || 3.35) : 3.8;
       } else {
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
         for (const r of speakers) {
@@ -621,9 +668,9 @@ export class Game {
       const dir = this.parryDir || m;
       return { cx: c.x + (dir.dirX || 0) * 6, cy: c.y + (dir.dirY || 0) * 6, zoom: 4.6, key: 'pre:parry' };
     }
-    if (m.kind === 'near') {
+    if (m.kind === 'near' || m.kind === 'rescue') {
       const c = this.subject(m.id);
-      return { cx: c.x, cy: c.y, zoom: 2.6, key: 'spk:' + m.id };
+      return { cx: c.x, cy: c.y, zoom: m.kind === 'near' ? 2.6 : m.zoom, key: 'spk:' + m.id };
     }
     if (m.kind === 'group') {
       const v0 = this.subject(m.victims[0].id);
@@ -638,6 +685,11 @@ export class Game {
   finishTarget() {
     const [win, second] = this.finishes || [];
     if (!win || !this.sim || !this.camera.mode.startsWith('follow') || this.camera.mode === 'follow-wide') return null;
+    if (this.sim.escape?.leaveTick) { // wave goodbye
+      const { van } = this.level.escape, zoom = 2.1;
+      const [cx, cy] = this.camera.clampCentre(van.x + van.w / 2, van.y + van.h / 2, zoom);
+      return { cx, cy, zoom, glide: true, key: 'van' };
+    }
     const tick = this.sim.tick;
     if (tick < win.tick - FINISH.lead) return null;
     let at = [win];
@@ -661,7 +713,7 @@ export class Game {
   presentation(camera = this.shotCamera()) {
     const pres = {
       intro: null, countdown: null, callouts: this.callouts, card: null,
-      attackBanner: this.attackBanner ? { name: this.attackBanner.name, tier: this.attackBanner.tier } : null,
+      attackBanner: this.attackBanner ? { who: this.attackBanner.who, name: this.attackBanner.name, tier: this.attackBanner.tier } : null,
     };
     const line = this.talkLine;
     if (line) {
@@ -683,6 +735,16 @@ export class Game {
           focus: this.shot.focus, worldX: c.x, worldY: c.y,
           dirX: dir.dirX ?? 0, dirY: dir.dirY ?? 1,
           x: sc.x, y: sc.y, size: c.size * camera.zoom, worldSize: c.size,
+        };
+      }
+      if (m.kind === 'scene') pres.scene = { title: m.stamp, age: this.shot.hit, dur: this.shot.stampDur };
+      if (m.kind === 'rescue' && this.shot.miss >= 0 && this.shot.miss < this.shot.stampDur) {
+        const c = this.subject(m.id), def = contestantById(m.id), hero = contestantById(m.by);
+        const at = { ...camera.worldToScreen(c.x, c.y), size: c.size * camera.zoom };
+        pres.closeCall = {
+          id: m.id, name: def.name, color: def.color, tier: 'uncommon', stamp: 'SAVED!',
+          parts: [[hero.name, hero.color], [' PULLED ', '#ece8df'], [def.name, def.color], [' FREE', '#ece8df']],
+          age: this.shot.miss, dur: this.shot.stampDur, ...at, targets: [{ id: m.id, tier: 'uncommon', ...at }], bracketsOnly: false,
         };
       }
       if (m.kind === 'near' && this.shot.miss >= 0 && this.shot.miss < this.shot.stampDur) {
@@ -797,7 +859,7 @@ export class Game {
       while (sim.tick < target && !sim.ended) sim.step();
     }
     const cam = new Camera();
-    cam.setWorld(this.level.width, this.level.height, courseBounds(this.level), this.level.config.mapLength !== 'standard');
+    cam.setWorld(this.level.width, this.level.height, courseBounds(this.level, !!sim.escape?.breachTick), this.level.config.mapLength !== 'standard');
     cam.closeCam = this.view.closeCam;
     cam.update(sim, this.view.camera, 0, true);
     r.draw({

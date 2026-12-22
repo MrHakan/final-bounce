@@ -93,17 +93,17 @@ export const ESCAPE = {
   },
 };
 
-// Shouted in the talk box right after the finish wakes: nobody knows what to do.
-// The first two still in the race who have a line here speak, in seed order.
+// Said in the talk box right after the finish wakes: nobody knows what to do.
+// Six words at most: the wall breaks open three seconds later.
 export const PANIC = {
-  red: "THE EXIT IS LOOKING AT ME! I DON'T LIKE THE EXIT ANYMORE!",
-  blue: 'so. purple below. finish above. any ideas.',
-  yellow: 'PURPLE DOWN THERE!! CHECKERS UP THERE!! WHERE IS THERE?!',
-  green: "Two monsters, one hallway. That's a lot of feelings, man.",
-  orange: "Chat, vote now! Up or down?! They're BOTH bad!",
-  pink: 'Trapped between two villains! Finally, a proper third act!',
-  teal: 'Purple below, finish above. Safe area: this. Shrinking.',
-  ivory: 'It appears we are the filling of a rather nasty sandwich.',
+  red: 'THE EXIT WANTS TO EAT ME!',
+  blue: 'purple below. finish above. hm.',
+  yellow: 'THEY ARE ON BOTH SIDES!!',
+  green: 'Two monsters. One hallway. Whoa.',
+  orange: 'Up or down, chat?! VOTE!',
+  pink: 'Trapped between TWO villains! Divine!',
+  teal: 'Safe area: this. Shrinking.',
+  ivory: 'We appear to be the sandwich.',
 };
 
 // The race after a van race (memoryTalks, kind `van`): turn 0 is somebody who got away, turn 1 somebody else.
