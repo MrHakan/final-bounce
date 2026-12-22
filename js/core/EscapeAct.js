@@ -7,7 +7,7 @@ import { FinishZone } from '../entities/FinishZone.js';
 
 const RIDER = [60, 112];  // px behind the purple's edge where the checker rides in the wing
 const STOP = 64, COOLDOWN = 4.5 * SIM_HZ;
-// Tuned on 200 seeds: about 3 of 8 get into the van, 3.4 are caught and 1.5 miss it, 98% of the races end within 50 s.
+// Measured on 500 seeds: about 3 of 8 get into the van, 3.9 are caught, 93% of the races end within 50 s (all within 52 s).
 const PANIC_SPEED = 1.25, FRONT_SPEED = 1.5;
 export const VAN_WAIT = 6 * SIM_HZ;
 export const PANIC = 3.6 * SIM_HZ; // from the first look of the finish to the way out: long enough to see that there is none

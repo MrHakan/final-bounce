@@ -352,7 +352,7 @@ differently in another browser family.
   has two attacks of its own: **Checkmate** (red squares with a rook kill, pale ones are
   safe) and **Finish tape** (throws back the first racer to touch it, then snaps). The
   first racer in the van wins; it waits 6 s for the others and drives off. On 500 seeds
-  3.9 of 8 are caught, each colour wins 10–14%, and most races end within 50 s.
+  3.9 of 8 are caught, each colour wins 10–14%, and 93% of the races end within 50 s.
   Rules: `js/core/EscapeAct.js`, `js/entities/Checker.js`, `js/generation/EscapeWing.js`.
 
   **Ivory parry.** In an eight-racer Hunter race, Ivory can slap back a strike
