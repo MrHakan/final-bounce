@@ -81,6 +81,7 @@ export function courseBounds(level, open = false) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const c of open && level.escape ? level.route.concat(level.escape.route) : level.route) { x0 = Math.min(x0, c.x); y0 = Math.min(y0, c.y); x1 = Math.max(x1, c.x + c.w); y1 = Math.max(y1, c.y + c.h); }
   const m = 6;
+  if (open && level.escape) { x0 = Math.min(x0, level.escape.van.x - 24); x1 = Math.max(x1, level.escape.van.x + level.escape.van.w + 24); }
   return { x: x0 - m, y: y0 - m, w: x1 - x0 + 2 * m, h: y1 - y0 + 2 * m };
 }
 
@@ -701,6 +702,11 @@ export class Game {
       else if (tick > win.tick + FINISH.hold) return null;
       if (at.length > 1) at.zoom = Math.min(FINISH.zoom, both);
     } else if (tick > win.tick + FINISH.hold) return null;
+    if (this.level.escape && this.sim.escape?.breachTick) { // the van belongs in the picture of whoever gets in
+      const { van } = this.level.escape;
+      const [cx, cy] = this.camera.clampCentre((at[0].x + van.x + van.w / 2) / 2, at[0].y - 30, 2.1);
+      return { cx, cy, zoom: 2.1, glide: true, key: 'finish:van' };
+    }
     const zoom = at.zoom ?? FINISH.zoom;
     const [cx, cy] = this.camera.clampCentre(at.reduce((s, e) => s + e.x, 0) / at.length, at.reduce((s, e) => s + e.y, 0) / at.length, zoom);
     return { cx, cy, zoom, glide: true, key: 'finish:' + at.map((e) => e.actor).join(',') };
