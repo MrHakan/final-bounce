@@ -1,5 +1,6 @@
 // Deterministic self-tests. Runs in Node (tests/run-tests.mjs, CI) and in the
 // browser (developer panel). No DOM required.
+import { Renderer } from '../rendering/Renderer.js';
 import { generateLevel } from '../generation/LevelGenerator.js';
 import { rollsEscape } from '../generation/EscapeWing.js';
 import { validateStructure } from '../generation/LevelValidator.js';
@@ -1471,6 +1472,20 @@ export const TESTS = [
       if (amp <= 0.1 && rms < want * 0.9) return `amp ${amp}: rms ${rms.toFixed(3)} below ${want.toFixed(3)}`;
     }
     return true;
+  }],
+  ['HUD: names the attack of whoever strikes, the purple or the awake finish', () => {
+    const said = [], ctx = new Proxy({}, { get: () => () => {}, set: () => true });
+    const hud = { ctx, text: (s) => said.push(s), richText: (parts) => said.push(parts.map((p) => p[0]).join('')), drawPresentation() {} };
+    const spec = (name) => ({ name, tier: 'rare' }), calm = { phase: 'calm', spec: null };
+    const show = (danger, checker, who, name) => {
+      said.length = 0;
+      Renderer.prototype.drawHud.call(hud, { sim: { danger, escape: checker && { checker } }, view: { textOverlays: true }, pres: { attackBanner: { who, name, tier: 'rare' } } });
+      return said.join('|');
+    };
+    const tell = (name) => ({ phase: 'tell', charge: 0.5, sweep: 0, spec: spec(name) });
+    const a = show(calm, tell('Checkmate'), 'FINISH', 'Checkmate'), b = show(tell('Grab'), calm, 'PURPLE', 'Grab'), c = show(tell('Grab'), null, 'PURPLE', 'Grab');
+    if (a !== 'CHECKMATE|FINISH: CHECKMATE  RARE') return a || 'the finish strikes without a name';
+    return (b === c && b === 'GRAB|PURPLE: GRAB  RARE') || `${b} / ${c}`;
   }],
   ['Escape lines: short, in character and never said twice', () => {
     const seen = new Set();
