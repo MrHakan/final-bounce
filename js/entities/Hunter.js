@@ -108,7 +108,7 @@ export class Hunter extends DangerZone {
       this.target = rear;
       if (!canHunt || tick < this.ready || rear.dangerGap < 24 || rear.dangerGap > 36 ||
           this.dist + 108 > this.limit) return;
-      const spec = rollAttack(this.rng, tick - this.opened < 3 * SIM_HZ, this.spent);
+      const spec = this.chaseAttack ? this.chaseAttack(this.rng) : rollAttack(this.rng, tick - this.opened < 3 * SIM_HZ, this.spent);
       const pack = this.racers.filter((c) => c.active).sort((a, b) => a.courseDist - b.courseDist);
       this.arrival = mark(this.level, this.dist, spec, rear, pack);
       if (!this.arrival.size) return;

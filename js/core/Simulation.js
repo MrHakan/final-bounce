@@ -9,6 +9,7 @@ import { Weapon } from '../entities/Weapon.js';
 import { FinishZone } from '../entities/FinishZone.js';
 import { DangerZone } from '../entities/DangerZone.js';
 import { Hunter } from '../entities/Hunter.js';
+import { EscapeAct } from './EscapeAct.js';
 import { SpatialGrid } from '../physics/SpatialGrid.js';
 import { circleRect, circleCircle, contact } from '../physics/Collision.js';
 
@@ -21,6 +22,7 @@ const STALL_BIAS = 0.7;
 
 const MAJOR = new Set(['weaponPickup', 'kill', 'dangerDeath', 'nearMiss', 'surgeTell', 'surge', 'surgeEscape',
   'attackTell', 'attack', 'attackEscape', 'parry',
+  'finishWakes', 'checkerBreaks', 'passage', 'chase', 'checkTell', 'check', 'tapeHit', 'vanLeaves',
   'barrierBreak', 'finalBreak', 'finish', 'leadChange', 'weaponBreak', 'weaponLost', 'antiStuck', 'orphan', 'raceEnd']);
 
 export class Simulation {
@@ -34,12 +36,9 @@ export class Simulation {
 
     // Colliders are copied per simulation so several simulations of the same
     // level (preview, headless test, cover capture) never share mutable state.
-    this.grid = new SpatialGrid(level.width, level.height, 32);
-    for (const w of level.walls) { const o = { kind: 'wall', x: w.x, y: w.y, w: w.w, h: w.h }; this.grid.insert(o, o.x, o.y, o.w, o.h); }
-    this.bumpers = level.bumpers.map((b) => ({ kind: 'bumper', x: b.x, y: b.y, r: b.r, hit: -1 }));
-    for (const o of this.bumpers) this.grid.insert(o, o.x - o.r, o.y - o.r, 2 * o.r, 2 * o.r);
     this.barriers = level.barriers.map((b) => ({ ...b, alive: true, lastHitTick: -999 }));
-    for (const b of this.barriers) this.grid.insert(b, b.x, b.y, b.w, b.h);
+    this.installCourse(level.walls, level.bumpers);
+    this.escape = level.escape ? new EscapeAct(level) : null;
     this.weapon = level.weapon ? new Weapon(level.weapon.x, level.weapon.y, this.params.weaponKills) : null;
     this.finish = new FinishZone(level.finish);
     this.hunter = this.params.danger.mode === 'hunter';
@@ -68,6 +67,24 @@ export class Simulation {
       : null;
   }
 
+  installCourse(walls, bumpers) {
+    this.grid = new SpatialGrid(this.level.width, this.level.height, 32);
+    for (const w of walls) { const o = { kind: 'wall', x: w.x, y: w.y, w: w.w, h: w.h }; this.grid.insert(o, o.x, o.y, o.w, o.h); }
+    this.bumpers = bumpers.map((b) => ({ kind: 'bumper', x: b.x, y: b.y, r: b.r, hit: -1 }));
+    for (const o of this.bumpers) this.grid.insert(o, o.x - o.r, o.y - o.r, 2 * o.r, 2 * o.r);
+    for (const b of this.barriers) this.grid.insert(b, b.x, b.y, b.w, b.h);
+  }
+
+  coverAt(i) {
+    if (!this.field.floor[i] || !this.danger.active) return 0;
+    return this.escape ? this.escape.coverAt(i, this.danger) : Number(this.field.danger[i] <= this.danger.dist);
+  }
+
+  coverGap(x, y) {
+    if (this.escape?.wakeTick) return this.escape.gap(x, y, this.danger);
+    return this.field.dangerAt(x, y) - this.danger.dist;
+  }
+
   emit(type, data) {
     const e = { type, time: this.time, tick: this.tick, ...data };
     this.events.push(e);
@@ -82,6 +99,7 @@ export class Simulation {
     if (this.ended) return;
     this.tick++;
     this.time = this.tick * DT;
+    if (this.escape?.leaveTick) { this.checkEnd(); return; }
     const cs = this.contestants, n = cs.length;
 
     // Purple front advances first (uses the rearmost survivor for catch-up).
@@ -95,7 +113,8 @@ export class Simulation {
     // Once a winner is safe, even a lone runner-up can be hunted.
     const canHunt = dz.alive && !dz.locked && (this.winner ? this.secondDeadline !== null : count > 1) &&
       dz.dist > (this.stallRect?.h || 0) && !cs.some((c) => c.active && this.inStall(c));
-    dz.update(this.tick, rear, canHunt);
+    if (this.escape) this.escape.update(this, rear, count, canHunt);
+    else dz.update(this.tick, rear, canHunt);
     if (phase !== dz.phase && this.hunter) {
       if (dz.phase === 'tell') this.emit('attackTell', dz.event);
       if (dz.phase === 'strike') this.emit('attack', dz.event);
@@ -124,9 +143,11 @@ export class Simulation {
       if (!c.active) continue;
       this.updateProgress(c);
       if (this.finish.contains(c.x, c.y)) { this.onFinish(c); continue; }
-      this.checkDanger(c);
+      if (this.escape?.checker.spec) this.escape.checker.hit(this, c);
+      if (c.active) this.checkDanger(c);
     }
 
+    this.escape?.afterMove(this);
     if (this.tick % 60 === 0) this.antiStuck();
     if (this.tick % 15 === 0) this.trackLeader();
     this.checkEnd();
@@ -356,7 +377,7 @@ export class Simulation {
     const i = f.idxAt(c.x, c.y);
     const d = f.distS[i];
     if (isFinite(d)) c.courseDist = d;
-    c.progress = f.progressAt(c.x, c.y);
+    c.progress = this.escape ? this.escape.progress(c) : f.progressAt(c.x, c.y);
     if (c.progress > c.maxProgress) c.maxProgress = c.progress;
   }
 
@@ -367,12 +388,14 @@ export class Simulation {
   checkDanger(c) {
     const dz = this.danger;
     const f = this.field;
-    let i = f.idxAt(c.x, c.y);
-    let gap = f.dangerAt(c.x, c.y) - dz.dist;
+    const i = f.idxAt(c.x, c.y);
+    let gap = this.coverGap(c.x, c.y);
     c.dangerGap = gap;
-    if (dz.dist <= 0) return;
+    if (dz.dist <= 0 && !this.escape?.wakeTick) return;
     if (gap < c.r) {
-      const fx = f.pushX[i], fy = f.pushY[i];
+      const checker = this.escape?.wakeTick && this.escape.checkerSide(i);
+      const reverse = checker && this.escape.phase === 'awake';
+      const fx = reverse ? -f.flowX[i] : f.pushX[i], fy = reverse ? -f.flowY[i] : f.pushY[i];
       if (fx !== 0 || fy !== 0) {
         const push = Math.min(6, c.r - gap);
         c.x += fx * push; c.y += fy * push;
@@ -385,12 +408,14 @@ export class Simulation {
         // Walls and closed blocks push back; if they win, the gap closes.
         this.resolveStatic(c);
         if (!c.alive) return;
-        gap = f.dangerAt(c.x, c.y) - dz.dist;
+        gap = this.coverGap(c.x, c.y);
         c.dangerGap = gap;
       }
       // A warning can bounce, not crush. A lunge cannot wipe the whole pack.
       if (gap < c.r * CRUSH && !dz.locked && dz.phase !== 'tell' && dz.phase !== 'strike' &&
-          !(dz.phase === 'surge' && this.secondDeadline === null && this.activeCount === 1)) {
+          !(dz.phase === 'surge' && this.secondDeadline === null && this.activeCount === 1) &&
+          (!this.escape?.wakeTick || this.escape.chaseTick !== null)) {
+        if (checker) c.deathBy = 'checker';
         this.kill(c, 'danger', null); return;
       }
     }
@@ -398,7 +423,7 @@ export class Simulation {
       const arrival = dz.arrival.get(f.idxAt(c.x, c.y));
       if (arrival !== undefined) {
         dz.threatened.add(c.id);
-        if (dz.phase === 'strike' && arrival <= dz.sweep && (this.secondDeadline !== null || this.activeCount > 1)) {
+        if (dz.phase === 'strike' && arrival <= dz.sweep && (this.secondDeadline !== null || this.escape?.boardTick || this.activeCount > 1)) {
           if (c.id === 'ivory' && dz.tryParry(this.tick)) {
             this.emit('parry', { actor: c.id, attack: dz.spec.id, x: c.x, y: c.y });
             return;
@@ -438,11 +463,12 @@ export class Simulation {
         }
       }
     } else {
-      const tag = c.deathAttack ? { attack: c.deathAttack, tier: this.danger.spec.tier } : null;
-      this.emit('dangerDeath', { actor: c.id, x: c.x, y: c.y, ...tag });
+      const source = c.deathAttack === 'checkmate' ? this.escape.checker : this.danger;
+      const tag = c.deathAttack ? { attack: c.deathAttack, tier: source.spec.tier } : null;
+      this.emit('dangerDeath', { actor: c.id, x: c.x, y: c.y, ...tag, ...(c.deathBy && { deathBy: c.deathBy }) });
     }
     this.emit('eliminated', { actor: c.id, cause, by: c.killedBy, x: c.x, y: c.y,
-      ...(c.deathAttack && { attack: c.deathAttack }) });
+      ...(c.deathBy && { deathBy: c.deathBy }), ...(c.deathAttack && { attack: c.deathAttack }) });
     if (c.hasWeapon) {
       c.hasWeapon = false;
       if (this.weapon) { this.weapon.state = 'gone'; this.emit('weaponLost', { actor: c.id, x: c.x, y: c.y }); }
@@ -461,11 +487,15 @@ export class Simulation {
     c.vx = 0; c.vy = 0;
     c.progress = 1; c.maxProgress = 1;
     this.finishOrder.push(c.id);
+    if (this.escape?.breachTick) {
+      this.escape.boardTick ??= this.tick;
+      this.escape.boarded.push(c.id);
+    }
     c.place = this.finishOrder.length;
     this.emit('finish', { actor: c.id, place: c.place, x: c.x, y: c.y, gap: this.danger.active ? c.dangerGap : Infinity });
     if (!this.winner) {
       this.winner = c.id;
-      if (this.params.raceMode === 'first') {
+      if (this.params.raceMode === 'first' && !this.escape?.boardTick) {
         if (this.params.decideSecond) this.secondDeadline = this.tick + Math.round(PHYSICS.secondPlaceSeconds / DT);
         else this.scheduleEnd(PHYSICS.postWinSeconds, 'winner');
       }
@@ -499,6 +529,13 @@ export class Simulation {
   }
 
   trackLeader() {
+    if (this.escape?.breachTick) {
+      const active = this.contestants.filter((c) => c.active);
+      this.leader = active.sort((a, b) => b.courseDist - a.courseDist)[0]?.id ?? null;
+      if (this.leader) this.leaderTicks[this.leader] = (this.leaderTicks[this.leader] || 0) + 1;
+      if (this.tick % 60 === 0) this.samples.push({ t: this.time, p: this.contestants.map((c) => (c.alive ? c.progress : -1)), d: this.danger.progress });
+      return;
+    }
     let best = null;
     for (const c of this.contestants) if (c.active && (!best || c.progress > best.progress)) best = c;
     if (best) this.leaderTicks[best.id] = (this.leaderTicks[best.id] || 0) + 1;
@@ -549,6 +586,7 @@ export class Simulation {
     const w = this.winner ? this.contestants.find((c) => c.id === this.winner) : null;
     return {
       seed: this.level.seed,
+      escape: this.escape ? this.escape.result() : null,
       winner: this.winner,
       winTime: w ? w.finishTime : null,
       duration: this.time,
@@ -559,7 +597,7 @@ export class Simulation {
       contestants: this.contestants.map((c) => ({
         id: c.id, alive: c.alive, finished: c.finished, finishTime: c.finishTime, place: c.place,
         deathTime: c.deathTime, deathCause: c.deathCause, killedBy: c.killedBy, kills: c.kills,
-        ...(c.deathAttack && { deathAttack: c.deathAttack }),
+        ...(c.deathAttack && { deathAttack: c.deathAttack }), ...(c.deathBy && { deathBy: c.deathBy }),
         blocksDestroyed: c.blocksDestroyed, maxProgress: c.maxProgress, bounces: c.bounces,
       })),
       log: this.log.map((e) => ({ ...e })),

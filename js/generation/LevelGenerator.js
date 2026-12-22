@@ -19,6 +19,7 @@ import { BandCtx, PIECES, placeGate } from './Pieces.js';
 import { makeWall } from '../entities/Wall.js';
 import { makeBarrier } from '../entities/Barrier.js';
 import { buildCourseField } from './CourseField.js';
+import { attachWing, rollsEscape } from './EscapeWing.js';
 import { chooseStallColors, stallLayout, buildStalls, stallWidth } from './StartStalls.js';
 import { validateStructure, judgeRace } from './LevelValidator.js';
 import { evaluateRace } from './EntertainmentEvaluator.js';
@@ -262,7 +263,7 @@ export function buildLevel(seed, cfg, attempt) {
     layout: specs.map((s) => s.kind).join('>'),
     width: worldWidth, height, grid: { ...LAYOUT },
     route: bands.map((b, i) => ({ index: i, x: b.L, y: b.yTop, w: b.R - b.L, h: b.yBot - b.yTop, kind: b.kind, stage: b.kind, dir: b.dir, gate: specs[i].gate || null })),
-    doors, walls, bumpers, barriers, weapon, finish,
+    doors, walls, bumpers, barriers, weapon, finish, escape: null,
     startPoint: { x: stallParts.spawns[0].x, y: stallParts.spawns[0].y },
     finalDoor: n - 1, weaponIndex: specs.findIndex((s) => s.kind === 'ARMORY'),
     spawns: [], field: null, params: null,
@@ -275,15 +276,15 @@ export function buildLevel(seed, cfg, attempt) {
     plug: { layers, hp, blocks: layers * cols },
   };
 
-  const field = buildCourseField(level, LAYOUT.contestantSize / 2);
-  if (!field.ok) return { ok: false, reason: field.reason };
-  level.field = field;
-
   // Spawns: one racer per stall lane (lane order is part of the puzzle).
   level.spawns = stallParts.spawns.map((sp) => ({
     ...sp,
     speed: PHYSICS.baseSpeed * cfg.contestantSpeed * (1 + spawnRng.range(-PHYSICS.speedVariation, PHYSICS.speedVariation)),
   }));
+  if (rollsEscape(seed, cfg) && !attachWing(level, bands[2])) return { ok: false, reason: 'wing fit' };
+  const field = buildCourseField(level, LAYOUT.contestantSize / 2);
+  if (!field.ok) return { ok: false, reason: field.reason };
+  level.field = field;
 
   // Purple schedule: longer courses get a slightly slower field so a good run
   // can still escape.
@@ -309,7 +310,9 @@ export function configKey(cfg) {
 // best rejected one when every attempt fails, flagged as such).
 export function generateLevel(seed, cfgIn, opts = {}) {
   const cfg = resolveRaceConfig('medium', cfgIn);
-  const maxAttempts = opts.maxAttempts || 14;
+  if (cfgIn && cfgIn.escape === undefined) cfg.escape = 'off'; // pre-escape config
+  const wing = rollsEscape(seed, cfg);
+  const maxAttempts = opts.maxAttempts || (wing ? (cfg.complexity === 'low' ? 96 : 24) : 14);
   const rejected = [];
   let best = null;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -317,17 +320,22 @@ export function generateLevel(seed, cfgIn, opts = {}) {
     if (!level.ok) { rejected.push({ attempt, reason: level.reason }); continue; }
     const s = validateStructure(level);
     if (!s.ok) { rejected.push({ attempt, reason: s.problems.join('; ') }); continue; }
-    if (!cfg.validateRace && !opts.forceTestRun) {
+    if (!wing && !cfg.validateRace && !opts.forceTestRun) {
       return { level, attempts: attempt + 1, rejected, result: null, score: null, accepted: true };
     }
     const sim = new Simulation(level);
     const result = sim.runToEnd();
     const verdict = judgeRace(result, cfg);
     const score = evaluateRace(result, level, cfg);
-    const entry = { level, attempts: attempt + 1, rejected, result, score, verdict, accepted: !cfg.validateRace || verdict.ok };
+    const entry = { level, attempts: attempt + 1, rejected, result, score, verdict, accepted: (!wing && !cfg.validateRace) || verdict.ok };
     if (entry.accepted) return entry;
     rejected.push({ attempt, reason: verdict.reason });
     if (!best || verdict.quality > best.verdict.quality) best = entry;
+  }
+  if (wing && cfg.escape === 'rare') {
+    const normal = generateLevel(seed, { ...cfg, escape: 'off' }, opts);
+    if (normal.level) normal.level.config.escape = 'rare';
+    return normal;
   }
   if (best) return { ...best, attempts: maxAttempts, accepted: false };
   return { level: null, attempts: maxAttempts, rejected, result: null, score: null, accepted: false };
