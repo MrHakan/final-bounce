@@ -831,7 +831,9 @@ export class Game {
       const r = this.sim;
       const w = r.winner ? r.contestants.find((c) => c.id === r.winner) : null;
       const lines = w ? [`TIME ${w.finishTime.toFixed(1)}s`, `KILLS ${w.kills}`] : [`TIME ${r.time.toFixed(1)}s`];
-      pres.card = { t: this.cardT, winner: r.winner, second: this.raceConfig.raceMode === 'first' ? r.finishOrder[1] || null : null, stats: this.view.textOverlays ? { lines, seed: `SEED ${this.seed}`, cta: this.view.table ? '' : this.view.cta || '' } : null };
+      const first = this.raceConfig.raceMode === 'first';
+      pres.card = { t: this.cardT, winner: r.winner, second: first ? r.finishOrder[1] || null : null,
+        third: first && this.raceConfig.decideThird ? r.finishOrder[2] || null : null, stats: this.view.textOverlays ? { lines, seed: `SEED ${this.seed}`, cta: this.view.table ? '' : this.view.cta || '' } : null };
       pres.card.fireworks = this.ending.result;
       const { table } = this.view, t = this.cardT - this.cardLength();
       if (table && t >= 0) {

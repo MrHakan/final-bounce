@@ -3866,6 +3866,11 @@ export class Renderer {
       this.richText([['2ND ', PALETTE.text], [s.name, s.color]], cx, y + 40, { size: 26, outline: 4, spacing: 1.2 });
       y += 40;
     }
+    if (card.third) {
+      const s = contestantById(card.third);
+      this.richText([['3RD ', PALETTE.text], [s.name, s.color]], cx, y + 34, { size: 22, outline: 4, spacing: 1.2 });
+      y += 34;
+    }
     if (card.stats) {
       card.stats.lines.forEach((l, i) => this.text(l, cx, y + 50 + i * 20, { size: 14, family: FONT_MONO, weight: 600, align: 'center', color: PALETTE.text, outline: 3 }));
       this.text(card.stats.seed, cx, y + 50 + card.stats.lines.length * 20 + 18, { size: 12, family: FONT_MONO, weight: 600, align: 'center', color: PALETTE.muted, outline: 3 });

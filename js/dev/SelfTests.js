@@ -7,7 +7,7 @@ import { validateStructure } from '../generation/LevelValidator.js';
 import { evaluateRace } from '../generation/EntertainmentEvaluator.js';
 import { buildCourseField } from '../generation/CourseField.js';
 import { Simulation } from '../core/Simulation.js';
-import { Game } from '../core/Game.js';
+import { Game, GameState } from '../core/Game.js';
 import { formatLine, momentExtra, planLastWords, shotAt, tickSeconds, readTime, MIN_TEXT_GAP } from '../core/LastWords.js';
 import { FRAME_CX, FRAME_CY } from '../rendering/Camera.js';
 import { BLADE_GAP, CLOSE_GAP, findCloseCalls } from '../core/CloseCalls.js';
@@ -15,7 +15,7 @@ import { EventBus } from '../core/EventBus.js';
 import { bindSoundEvents } from '../audio/SoundMap.js';
 import { RNG, randomSeedString, seedFromIndex } from '../core/RNG.js';
 import { buildQuery, parseQuery } from '../core/Share.js';
-import { LAYOUT, DT, SIM_HZ, CONTESTANTS, resolveRaceConfig } from '../config/presets.js';
+import { LAYOUT, DT, SIM_HZ, CONTESTANTS, PHYSICS, resolveRaceConfig } from '../config/presets.js';
 import { PERSONAS } from '../config/personas.js';
 import { LINES, PAIRS, RELATIONS } from '../config/dialogue.js';
 import { PHEW } from '../config/phew.js';
@@ -246,6 +246,71 @@ export const TESTS = [
       if (cfg.decideSecond !== decideSecond || cfg.ivoryParry !== ivoryParry || link.includes('parryChance') ||
           (decideSecond && q.get('s2') !== '1') || (ivoryParry && q.get('ip') !== '1')) return link;
     }
+    return true;
+  }],
+  ['third place is opt-in: off by default and in old links, s3=1 round-trips', () => {
+    const read = (query) => {
+      const { preset, overrides } = parseQuery(query);
+      return resolveRaceConfig(preset, overrides);
+    };
+    if (resolveRaceConfig('medium').decideThird !== false) return 'default must stay off';
+    if (read('?preset=medium').decideThird !== false) return 'fresh link opted in';
+    const league = '?seed=S1D4-22&preset=medium&n=8&p=2&s2=1&ip=1&ar=1';
+    if (read(league).decideThird !== false) return 'Season 1 link opted in';
+    const s1 = resolveRaceConfig('medium', { racers: 8, purple: 'hunter', escape: 'off' });
+    if (buildQuery('S1D4-22', 'medium', s1) !== league.slice(1)) return `Season 1 query changed: ${buildQuery('S1D4-22', 'medium', s1)}`;
+    if (buildQuery('S1D4-22', 'medium', { ...s1, decideThird: false }) !== league.slice(1)) return 'explicit off changed the query';
+    for (const decideThird of [true, false]) {
+      const link = buildQuery('S2D1-01', 'medium', { ...s1, decideThird });
+      if (read(link).decideThird !== decideThird || (new URLSearchParams(link).get('s3') === '1') !== decideThird) return link;
+    }
+    const level = generateLevel('S2D1-01', { ...s1, decideThird: true, validateRace: false }).level;
+    return level.params.decideThird === true || 'decideThird not passed to the simulation';
+  }],
+  ['third place: Season-1 league races replay unchanged with decideThird off (510d238)', () => {
+    // Published Season-1 heats, exactly as linked from the ledger.
+    for (const [seed, keys, ...expected] of [
+      ['S1D1-59', 'n=8&p=2', 'orange', 4998, ['orange'], [2602, null, 3791, null, 2258, 4575, 3399, 3201]],
+      ['S1D2-30', 'n=8&p=2&s2=1&ip=1&ar=1', 'pink', 4293, ['pink', 'green', 'red', 'ivory', 'orange'], [null, null, 1883, null, 2330, null, 2354, null]],
+      ['S1D3-21', 'n=8&p=2&s2=1&ip=1&ar=1', 'green', 4470, ['green', 'teal', 'ivory'], [null, null, null, null, 3827, 1833, 1999, null]],
+      ['S1D4-22', 'n=8&p=2&s2=1&ip=1&ar=1', 'red', 4425, ['red', 'pink'], [2805, 1939, 2824, null, null, 1917, 2821, null]],
+    ]) {
+      const { preset, overrides } = parseQuery(`?seed=${seed}&preset=medium&${keys}`);
+      const cfg = resolveRaceConfig(preset, overrides);
+      const r = generateLevel(seed, cfg).result;
+      const deaths = r.contestants.map((c) => c.alive ? null : Math.round(c.deathTime * SIM_HZ));
+      if (JSON.stringify([r.winner, r.endTick, r.finishOrder, deaths]) !== JSON.stringify(expected)) return `${seed}: ${r.finishOrder} ${r.endTick}`;
+    }
+    // A config without the key (old runtime) and one that says false produce the same race, byte for byte.
+    for (const seed of ['S1D4-22', 'S1D5-03', 'S1D6-07']) {
+      const base = resolveRaceConfig('medium', { racers: 8, purple: 'hunter', escape: 'off' });
+      const { decideThird, ...old } = base;
+      const a = generateLevel(seed, old, { forceTestRun: true }), b = generateLevel(seed, { ...base, decideThird: false }, { forceTestRun: true });
+      if (JSON.stringify(a.result) !== JSON.stringify(b.result) || a.score?.score !== b.score?.score) return `${seed}: missing key differs from false`;
+    }
+    return true;
+  }],
+  ['third place leaves the escape race alone (the van decides who gets out)', () => {
+    let escapes = 0;
+    for (const seed of ['S1D1-01', 'S1D1-02', 'S1D1-03', 'S1D1-04']) {
+      const cfg = resolveRaceConfig('medium', { racers: 8, purple: 'hunter', escape: 'on' });
+      const off = generateLevel(seed, cfg, { forceTestRun: true }), on = generateLevel(seed, { ...cfg, decideThird: true }, { forceTestRun: true });
+      if (off.result.escape) escapes++;
+      if (JSON.stringify(off.result) !== JSON.stringify(on.result)) return `${seed}: escape race changed`;
+    }
+    return escapes >= 2 || `only ${escapes} escape races checked`;
+  }],
+  ['third place: S2D1-01 decides a 3rd and the result card names it', () => {
+    const card = (decideThird) => {
+      const game = new Game({ getContext: () => null }, new EventBus());
+      game.generate('S2D1-01', resolveRaceConfig('medium', { racers: 8, purple: 'hunter', escape: 'off', decideThird }), 'medium');
+      game.sim.runToEnd();
+      game.state = GameState.FINISHED;
+      return [game.sim.finishOrder.join(), game.presentation().card];
+    };
+    const [onOrder, on] = card(true), [offOrder, off] = card(false);
+    if (onOrder !== 'teal,ivory,yellow' || on.second !== 'ivory' || on.third !== 'yellow') return `on: ${onOrder} card ${on.second}/${on.third}`;
+    if (offOrder !== 'teal,ivory' || off.second !== 'ivory' || off.third !== null) return `off: ${offOrder} card ${off.second}/${off.third}`;
     return true;
   }],
   ['Arsenal: new links opt in, old links and saved configs replay 7262315', () => {
@@ -767,6 +832,32 @@ export const TESTS = [
       if (due.length) return `${seed}: finish not reached`;
       if (JSON.stringify(game.sim.result()) !== JSON.stringify(gen.result)) return `${seed}: race changed`;
       if (game.presentation().card.second !== (gen.result.finishOrder[1] || null)) return `${seed}: wrong runner-up on the card`;
+    }
+    return true;
+  }],
+  ['Finish camera: with decideThird the third place crosses the line on screen too', () => {
+    for (const seed of ['S2D1-01', 'S2D1-07', 'S2D1-11', 'S2D1-17']) {
+      const game = new Game({ getContext: () => null }, new EventBus());
+      const gen = game.generate(seed, resolveRaceConfig('medium', { purple: 'hunter', racers: 8, escape: 'off', decideThird: true }), 'medium');
+      const due = gen.result.log.filter((e) => e.type === 'finish').slice(0, 3);
+      if (due.length !== 3) return `${seed}: no third place`;
+      game.restart();
+      let prev = null;
+      for (let f = 0; game.state !== 'FINISHED' && f < 60 * 120; f++) {
+        game.update(1 / 60);
+        const camera = game.shotCamera();
+        const at = { x: camera.x + FRAME_CX / camera.zoom, y: camera.y + FRAME_CY / camera.zoom, z: camera.zoom };
+        const step = prev ? Math.hypot(at.x - prev.x, at.y - prev.y) * Math.min(at.z, prev.z) : 0;
+        if (step > 45) return `${seed}: camera jumped ${step.toFixed(1)} px at t=${game.goT.toFixed(2)}`;
+        prev = at;
+        while (due.length && game.sim.tick >= due[0].tick) {
+          const e = due.shift();
+          if (!camera.visible(e, 0)) return `${seed}: ${e.actor} finished off screen (place ${e.place})`;
+        }
+      }
+      if (due.length) return `${seed}: finish not reached`;
+      if (JSON.stringify(game.sim.result()) !== JSON.stringify(gen.result)) return `${seed}: race changed`;
+      if (game.presentation().card.third !== gen.result.finishOrder[2]) return `${seed}: wrong third on the card`;
     }
     return true;
   }],
@@ -1303,6 +1394,27 @@ export const TESTS = [
     const caught = r.log.find((e) => e.type === 'dangerDeath' && e.time > r.winTime);
     return (caught?.actor === 'blue' && caught.attack === 'lunge' && r.finishOrder.length === 1 &&
       r.endTick === caught.tick + 72) || 'last challenger not caught';
+  }],
+  ['third place: race stays open after 2nd until a 3rd finishes (decideThird)', () => {
+    const run = (decideThird) => new Simulation(makeArena({ params: { decideSecond: true, decideThird },
+      spawns: [spawn('red', 270, 270, 0), spawn('blue', 180, 230, 0.443), spawn('green', 40, 100, 0.64)] })).runToEnd();
+    const off = run(false), on = run(true);
+    const at = (r, place) => r.log.find((e) => e.type === 'finish' && e.place === place)?.tick;
+    if (off.finishOrder.join() !== 'red,blue' || off.endTick !== at(off, 2) + 72) return `off: ${off.finishOrder} end ${off.endTick}`;
+    if (on.finishOrder.join() !== 'red,blue,green' || on.endTick !== at(on, 3) + 72 || on.endReason !== 'winner') return `on: ${on.finishOrder} end ${on.endTick}`;
+    return true;
+  }],
+  ['third place: the window after 2nd is capped at thirdPlaceSeconds plus the tail', () => {
+    const r = new Simulation(makeArena({ params: { decideSecond: true, decideThird: true },
+      spawns: [spawn('red', 270, 270, 0), spawn('blue', 180, 230, 0.443), spawn('green', 40, 40, 0, 1)] })).runToEnd();
+    const second = r.log.find((e) => e.type === 'finish' && e.place === 2)?.tick;
+    return (r.finishOrder.join() === 'red,blue' && r.endTick === second + Math.round((PHYSICS.thirdPlaceSeconds + PHYSICS.postWinSeconds) * SIM_HZ)) ||
+      `${r.finishOrder} 2nd ${second} end ${r.endTick}`;
+  }],
+  ['third place needs the second-place window: decideThird alone changes nothing', () => {
+    const run = (decideThird) => JSON.stringify(new Simulation(makeArena({ params: { decideSecond: false, decideThird },
+      spawns: [spawn('red', 270, 270, 0), spawn('blue', 180, 230, 0.443), spawn('green', 40, 100, 0.64)] })).runToEnd());
+    return run(false) === run(true) || 'decideThird without decideSecond changed the race';
   }],
   ['First wins caps the chase at 3 seconds plus the tail', () => {
     const level = makeArena({ params: { decideSecond: true },

@@ -236,6 +236,12 @@ New races and presets use Hunter with **Wait for 2nd** (`s2=1`) and **Ivory parr
 (`ip=1`) on, the new attacks (`ar=1`) and the rare awake finish (`ex=rare`). A seeded
 link without one of these keys leaves that rule off. This keeps old replays intact. *View* and *Sound* only change the presentation.
 
+**Wait for 3rd** (`s3=1`, setting `decideThird`) is off everywhere unless asked for
+(the league turns it on from Season 2). With **Wait for 2nd** on, the race stays open
+after second place for up to `PHYSICS.thirdPlaceSeconds` (3 s) so a third finisher
+can be decided; the Hunter keeps hunting during that window, and the result card adds
+a `3RD` line. Without `s3` the race is exactly the old one. Escape races are unaffected.
+
 Share links use the settings of the loaded race. Apply edits under *Race settings*
 before sharing them. With *Reject bad races* off, generation keeps the first
 structurally valid layout and still simulates it to calculate a score.

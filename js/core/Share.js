@@ -4,7 +4,7 @@ import { DIFFICULTIES, PRESETS, RACE_DEFAULTS, TOWER, URL_KEYS, resolveRaceConfi
 import { normalizeSeed } from './RNG.js';
 
 const REVERSE = Object.fromEntries(Object.entries(URL_KEYS).map(([k, v]) => [v, k]));
-const LEGACY = { purple: 'classic', decideSecond: false, ivoryParry: false, arsenal: false, escape: 'off' };
+const LEGACY = { purple: 'classic', decideSecond: false, decideThird: false, ivoryParry: false, arsenal: false, escape: 'off' };
 const OPTIONS = {
   escape: ['off', 'rare', 'on'],
   difficulty: Object.keys(DIFFICULTIES),

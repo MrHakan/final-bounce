@@ -297,6 +297,7 @@ export function buildLevel(seed, cfg, attempt) {
     weaponKills: cfg.weaponKills,
     raceMode: cfg.raceMode,
     decideSecond: cfg.decideSecond,
+    decideThird: !!cfg.decideThird,
     timeout: expedition ? 210 : PHYSICS.timeout,
   };
   return level;

@@ -49,7 +49,7 @@ export class Simulation {
     this.log = [];      // highlight timeline of the whole race
     this.ended = false;
     this.endTick = null;
-    this.secondDeadline = null;
+    this.secondDeadline = null; // end of the deciding window (2nd place, then 3rd with decideThird)
     this.endReason = null;
     this.winner = null;
     this.finishOrder = [];
@@ -519,6 +519,9 @@ export class Simulation {
         if (this.params.decideSecond) this.secondDeadline = this.tick + Math.round(PHYSICS.secondPlaceSeconds / DT);
         else this.scheduleEnd(PHYSICS.postWinSeconds, 'winner');
       }
+    } else if (c.place === 2 && this.secondDeadline !== null && this.params.decideThird) {
+      // The window stays open for third place.
+      this.secondDeadline = this.tick + Math.round(PHYSICS.thirdPlaceSeconds / DT);
     }
   }
 
@@ -583,7 +586,7 @@ export class Simulation {
   checkEnd() {
     if (this.endTick === null) {
       if (this.secondDeadline !== null) {
-        if (this.finishOrder.length >= 2 || !this.activeCount || this.tick >= this.secondDeadline) {
+        if (this.finishOrder.length >= (this.params.decideThird ? 3 : 2) || !this.activeCount || this.tick >= this.secondDeadline) {
           this.secondDeadline = null;
           this.scheduleEnd(PHYSICS.postWinSeconds, 'winner');
         }
