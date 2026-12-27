@@ -169,6 +169,8 @@ export const VIEW_DEFAULTS = {
   hookSub: '',             // hook second line override ('' = the brick rule)
   intro: false,            // blocking 'WHO WILL SURVIVE?' card with the starting roster
   cta: 'WHO WINS THE NEXT ONE?',  // small line on the result card ('' to hide)
+  table: null,             // standings of a series after the result card (see core/SeriesTable.js)
+  party: false,            // party hats, and fireworks behind the result card
   countdown: false,
   safeArea: false,
   debug: false,

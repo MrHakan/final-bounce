@@ -113,7 +113,7 @@ function predictFrames(game, fps) {
   const r = game.gen && game.gen.result;
   const base = r ? r.duration : 35;
   const speech = game.moments.reduce((sum, m) => sum + momentExtra(m), 0);
-  return Math.round((base + speech + 0.35 + 1.8 + 0.5) * fps);
+  return Math.round((base + speech + 0.35 + game.endingLength() + 0.5) * fps);
 }
 
 export async function exportVideo(game, audio, opts = {}) {

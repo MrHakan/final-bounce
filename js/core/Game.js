@@ -7,10 +7,12 @@ import { personaById } from '../config/personas.js';
 import { planLastWords, lastOnly, tickSeconds, shotAt, babble, readTime, leaveTimeFor, MIN_TEXT_GAP } from './LastWords.js';
 import { findCloseCalls } from './CloseCalls.js';
 import { planTalks, talkAt } from './Talks.js';
+import { SERIES, seriesCues, seriesLength, tableAt } from './SeriesTable.js';
 import { generateLevel } from '../generation/LevelGenerator.js';
 import { Renderer } from '../rendering/Renderer.js';
 import { Camera, FRAME } from '../rendering/Camera.js';
 import { Particles } from '../rendering/Particles.js';
+import { planFireworks } from '../rendering/Fireworks.js';
 import { smoothIntensity } from './Intensity.js';
 
 export const GameState = Object.freeze({
@@ -96,7 +98,7 @@ function hookAlpha(t) {
 const INTRO = 1.0;
 const COUNT_STEP = 0.3;
 const COUNTDOWN = 4 * COUNT_STEP; // 3, 2, 1, GO  (~1.2 s)
-const CARD = 1.8;
+const CARD = 1.8, PARTY_CARD = 2.6; // result card; longer with fireworks behind it
 const SLOWMO = { factor: 0.25, seconds: 0.4 };
 
 // Finish shot (First wins): the result is known up front, so the camera is on the
@@ -131,6 +133,7 @@ export class Game {
     this.presT = 0;
     this.goT = 0;
     this.cardT = 0;
+    this.ending = { result: [], champion: [], cues: [] };
     this.slowmoLeft = 0;
     this.callouts = [];
     this.pulse = 0;
@@ -331,10 +334,12 @@ export class Game {
       }
       this.talking = line;
       this.updateIntensity(dt);
-      if (this.sim.ended) { this.cardT = 0; this.setState(GameState.FINISHED); }
+      if (this.sim.ended) { this.cardT = 0; this.planEnding(); this.setState(GameState.FINISHED); }
     } else if (this.state === GameState.FINISHED) {
+      const before = this.cardT;
       this.cardT += dt;
-      if (this.cardT >= CARD && !this.completeSent) {
+      for (const [at, cue] of this.ending.cues) if (before < at && this.cardT >= at) this.bus.emit(cue, {});
+      if (this.cardT >= this.endingLength() && !this.completeSent) {
         this.completeSent = true;
         this.bus.emit('presentation:complete', { seed: this.seed, result: this.sim.result() });
       }
@@ -712,6 +717,26 @@ export class Game {
     return { cx, cy, zoom, glide: true, key: 'finish:' + at.map((e) => e.actor).join(',') };
   }
 
+  cardLength() {
+    return this.view.party ? PARTY_CARD : this.view.table ? SERIES.card : CARD;
+  }
+
+  // Seconds from the end of the race to the end of the video.
+  endingLength() {
+    return this.cardLength() + (this.view.table ? seriesLength(this.view.table) : 0);
+  }
+
+  // Fireworks (parties: behind the result; always: around a champion) and what is heard when.
+  planEnding() {
+    const { table, party } = this.view, card = this.cardLength(), crowned = card + SERIES.table;
+    const result = party ? planFireworks(this.seed, card) : [];
+    const champion = table?.champion ? planFireworks(this.seed + '/champion', SERIES.champion) : [];
+    this.ending = { result, champion, cues: [
+      ...result.map((b) => [b.at, 'party:burst']), ...champion.map((b) => [crowned + b.at, 'party:burst']),
+      ...(table ? seriesCues(table).map(([at, cue]) => [card + at, cue]) : []),
+    ] };
+  }
+
   shotCamera() {
     return this.camera.shotView();
   }
@@ -721,9 +746,9 @@ export class Game {
       intro: null, countdown: null, callouts: this.callouts, card: null,
       attackBanner: this.attackBanner ? { who: this.attackBanner.who, name: this.attackBanner.name, tier: this.attackBanner.tier } : null,
     };
+    const look = (id) => (id ? { ...contestantById(id), persona: personaById(id), crown: this.view.champion === id, hat: this.view.party } : null);
     const line = this.talkLine;
     if (line) {
-      const look = (id) => (id ? { ...contestantById(id), persona: personaById(id), crown: this.view.champion === id } : null);
       pres.talk = { ...line, speaker: look(line.id), listener: line.solo ? null : look(line.other) };
     }
     if (this.shot) {
@@ -806,7 +831,15 @@ export class Game {
       const r = this.sim;
       const w = r.winner ? r.contestants.find((c) => c.id === r.winner) : null;
       const lines = w ? [`TIME ${w.finishTime.toFixed(1)}s`, `KILLS ${w.kills}`] : [`TIME ${r.time.toFixed(1)}s`];
-      pres.card = { t: this.cardT, winner: r.winner, second: this.raceConfig.raceMode === 'first' ? r.finishOrder[1] || null : null, stats: this.view.textOverlays ? { lines, seed: `SEED ${this.seed}`, cta: this.view.cta || '' } : null };
+      pres.card = { t: this.cardT, winner: r.winner, second: this.raceConfig.raceMode === 'first' ? r.finishOrder[1] || null : null, stats: this.view.textOverlays ? { lines, seed: `SEED ${this.seed}`, cta: this.view.table ? '' : this.view.cta || '' } : null };
+      pres.card.fireworks = this.ending.result;
+      const { table } = this.view, t = this.cardT - this.cardLength();
+      if (table && t >= 0) {
+        const { champion, cta } = table, since = t - SERIES.table;
+        pres.card.series = champion && since >= 0
+          ? { t: since, cta, fireworks: this.ending.champion, champion: { ...look(champion.id), title: champion.title, line: champion.line } }
+          : { t, cta: champion ? '' : cta, title: table.title, rows: tableAt(table, t).map((r) => ({ ...look(r.id), ...r })) };
+      }
     }
     return pres;
   }
