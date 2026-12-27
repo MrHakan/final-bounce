@@ -192,6 +192,11 @@ Two optional view settings are for series: `view.memory` lets racers talk about
 earlier races (`{ cuts: [{ by, of }], winner, second, streak: { id, n }, doomed,
 champion, final, told }`), and `view.champion` puts a crown on that colour.
 
+`view.table` adds the standings after the winner card: the points of this race arrive, the
+rows change places and a call to follow stays on screen. With `champion` set, that colour is
+crowned at the end. The format is in `js/core/SeriesTable.js`. `view.party` gives everyone a
+party hat and puts fireworks behind the result. None of these touch the race.
+
 ### Close calls
 
 A racer that escapes by a hair gets a moment too. After a race is generated it
@@ -518,7 +523,8 @@ an app. Everything on the canvas has a gameplay job:
 - **Ending**: the scene dims and the final state stays visible. The text is
   `YELLOW WINS`, then `TIME`, `KILLS` and `SEED` in small mono, and an optional
   end line (default `WHO WINS THE NEXT ONE?`, editable in *View*). It reveals over
-  300 ms. There are no banners, crowns or trophies.
+  300 ms. There are no banners, crowns or trophies, except in a series (`view.table`,
+  `view.champion`, `view.party`).
 - **Composition**: in the static camera the course is top-aligned under the HUD
   and never scaled above 1.3×; courses using less than ~80 % of the frame width sit
   on the left and leave negative space on the right, where Instagram's buttons are.

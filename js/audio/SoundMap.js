@@ -33,6 +33,10 @@ export function bindSoundEvents(bus, play) {
     bus.on('escape:tapeHit', () => play('tapeSnap', {}, 'tapeSnap')),
     bus.on('escape:vanLeaves', () => play('vanLeaves', {}, 'vanLeaves')),
     bus.on('contestant:finish', (e) => play(e.place === 1 ? 'finish' : 'place', {}, e.place === 1 ? 'finish' : 'place')),
+    bus.on('party:burst', () => play('firework', {}, 'firework')),
+    bus.on('table:points', () => play('place', {}, 'place')),
+    bus.on('table:order', () => play('surge', {}, 'surge')),
+    bus.on('table:crown', () => play('finish', {}, 'finish')),
     bus.on('race:countdown', (e) => play(e.step === 3 ? 'go' : 'count', {}, e.step === 3 ? 'go' : 'count')),
     bus.on('race:intro', () => play('intro', {}, 'intro')),
   ];

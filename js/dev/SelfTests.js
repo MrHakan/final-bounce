@@ -22,6 +22,7 @@ import { PHEW } from '../config/phew.js';
 import { TALKS, LIMITS, MEMORY, TURNS } from '../config/talks.js';
 import { ESCAPE, PANIC } from '../config/escape.js';
 import { planTalks, talkAt, talkTime, memoryTalks } from '../core/Talks.js';
+import { SERIES, tableAt } from '../core/SeriesTable.js';
 import { makeWall } from '../entities/Wall.js';
 import { makeBarrier } from '../entities/Barrier.js';
 import { recordingSupport } from '../recording/Recorder.js';
@@ -1613,6 +1614,42 @@ export const TESTS = [
     if (off.lines || off.blips) return 'off still talks';
     if (!slow.lines || slow.lines !== fast.lines || !slow.blips || slow.blips !== fast.blips) return 'frame rate changes the talk';
     return (off.end === slow.end && off.end === fast.end && off.order === slow.order && off.order === fast.order) || 'talks changed the race';
+  }],
+  ['Series ending: the table and the party change nothing in the race, and the table ends right', () => {
+    const rows = [['green', 9, 5, 2], ['orange', 7, 0, 0], ['pink', 6, 3, 3], ['blue', 5, 0, 1]].map(([id, points, gain, was]) => ({ id, points, gain, was }));
+    const table = { title: 'TABLE', cta: 'FOLLOW', rows, champion: null };
+    const early = tableAt(table, 0), late = tableAt(table, SERIES.table);
+    if (early.map((r) => `${r.id}${r.points}@${r.place}`).join() !== 'green4@2,orange7@0,pink3@3,blue5@1') return 'starts with the new table';
+    if (late.map((r) => `${r.id}${r.points}@${r.place}`).join() !== 'green9@0,orange7@1,pink6@2,blue5@3') return 'ends with a wrong table';
+    if (tableAt({ ...table, rows: rows.map((r) => ({ ...r, was: null })) }, 0).some((r, i) => r.place !== i || r.up)) return 'the first race has earlier places';
+    const game = new Game({ getContext: () => null }, new EventBus());
+    game.generate('TALK-1', resolveRaceConfig('medium', { racers: 8, purple: 'hunter' }));
+    let heard = [], done = 0;
+    for (const n of ['party:burst', 'table:points', 'table:order', 'table:crown']) game.bus.on(n, () => heard.push(n));
+    game.bus.on('presentation:complete', () => done++);
+    const runs = [];
+    for (const [view, fps] of [[{}, 60], [{ table }, 60], [{ party: true, table: { ...table, champion: { id: 'green', title: 'CHAMPION', line: '' } } }, 30], [{ party: true, table: { ...table, champion: { id: 'green', title: 'CHAMPION', line: '' } } }, 144]]) {
+      Object.assign(game.view, { table: null, party: false }, view);
+      heard = []; done = 0;
+      game.restart();
+      let ended = 0, seen = '';
+      for (let f = 0; f < fps * 200 && !done; f++) {
+        game.update(1 / fps);
+        if (game.state !== 'FINISHED') continue;
+        ended++;
+        const s = game.presentation().card.series;
+        const now = !s ? 'card' : s.champion ? 'champion' : 'table';
+        if (!seen.endsWith(now)) seen += ' ' + now;
+      }
+      if (!done || Math.abs(ended / fps - game.endingLength()) > 2.5 / fps) return `ending of ${ended / fps} s instead of ${game.endingLength()} s`;
+      runs.push({ seen: seen.trim(), heard: heard.join(), race: `${game.sim.tick} ${game.sim.finishOrder.join()}` });
+    }
+    const [plain, series, slow, fast] = runs;
+    if (plain.seen !== 'card' || plain.heard) return 'an ordinary race has a series ending';
+    if (series.seen !== 'card table' || series.heard !== 'table:points,table:order') return `series: ${series.seen} / ${series.heard}`;
+    if (slow.seen !== 'card table champion' || !slow.heard.includes('table:crown') || !slow.heard.startsWith('party:burst')) return `final: ${slow.seen} / ${slow.heard}`;
+    if (slow.heard !== fast.heard) return 'frame rate changes the sounds';
+    return runs.every((r) => r.race === plain.race) || 'the ending changed the race';
   }],
   ['generated maps pass structural validation (30 seeds, all presets)', () => {
     for (const p of ['short', 'medium', 'chaos', 'long']) {

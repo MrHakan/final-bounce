@@ -276,6 +276,13 @@ export const SOUNDS = {
       return 1.0;
     },
   },
+  firework: {
+    throttle: 0.12,
+    play(e, t) {
+      tone(e, t, { type: 'sine', freq: 150, to: 52, decay: 0.16, gain: 0.12 });
+      return noise(e, t, { type: 'bandpass', freq: 2400, to: 700, q: 0.7, attack: 0.004, decay: 0.3, gain: 0.1 });
+    },
+  },
   place: {
     throttle: 0.2,
     play(e, t) { tone(e, t, { type: 'triangle', freq: 784, decay: 0.15, gain: 0.1 }); return 0.16; },

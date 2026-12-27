@@ -11,6 +11,7 @@ import { PANIC, VAN_WAIT } from '../core/EscapeAct.js';
 import { DT, VIEW_W, VIEW_H, RENDER_SCALE, CONTESTANTS, contestantById } from '../config/presets.js';
 import { TILE } from '../generation/CourseField.js';
 import { PIP } from './Camera.js';
+import { drawFireworks } from './Fireworks.js';
 
 export const PALETTE = {
   void: '#15171c',
@@ -2103,6 +2104,7 @@ export class Renderer {
         this.drawKnife(x + Math.cos(ang) * (s / 2 + 3.5), y + Math.sin(ang) * (s / 2 + 3.5), ang, 0.95);
       }
       if (view?.champion === c.id) this.drawCrown(x, y - s / 2 - 0.5, s);
+      else if (view?.party) this.drawHat(x, y - s / 2 - 0.5, s, c.id);
     }
   }
 
@@ -2117,6 +2119,20 @@ export class Renderer {
     ctx.strokeStyle = PALETTE.ink; ctx.lineWidth = Math.max(1.4, s * 0.13); ctx.stroke();
     ctx.fillStyle = '#ffd23f'; ctx.fill();
     ctx.fillStyle = '#c98a12'; ctx.fillRect(l, y - h * 0.22, w, h * 0.22);
+  }
+
+  // A paper party hat, standing on (x, y), for a square of size s.
+  drawHat(x, y, s, id) {
+    const { ctx } = this;
+    const w = s * 0.62, h = s * 0.72, n = CONTESTANTS.length;
+    const color = CONTESTANTS[(CONTESTANTS.findIndex((c) => c.id === id) + 6) % n].color; // never close to the wearer's own
+    const cone = () => { ctx.beginPath(); ctx.moveTo(x - w / 2, y); ctx.lineTo(x, y - h); ctx.lineTo(x + w / 2, y); ctx.closePath(); };
+    ctx.lineJoin = 'round';
+    cone(); ctx.strokeStyle = PALETTE.ink; ctx.lineWidth = Math.max(1.4, s * 0.13); ctx.stroke();
+    ctx.fillStyle = color; ctx.fill();
+    ctx.fillStyle = '#fffdf6'; // one stripe and the bobble
+    ctx.beginPath(); ctx.moveTo(x - w * 0.36, y - h * 0.28); ctx.lineTo(x + w * 0.36, y - h * 0.28); ctx.lineTo(x + w * 0.24, y - h * 0.52); ctx.lineTo(x - w * 0.24, y - h * 0.52); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.arc(x, y - h, s * 0.13, 0, Math.PI * 2); ctx.lineWidth = Math.max(0.8, s * 0.06); ctx.stroke(); ctx.fill();
   }
 
   drawDebugWorld(sim, a) {
@@ -2449,6 +2465,7 @@ export class Renderer {
     ctx.fillStyle = def.color; ctx.fillRect(x - size / 2, y - size / 2, size, size);
     this.lwDrawFace({ x, y, size, age }, def.persona.bubble);
     if (def.crown) this.drawCrown(x, y - size / 2 + 3, size * 0.62);
+    else if (def.hat) this.drawHat(x, y - size / 2 + 2, size * 0.62, def.id);
   }
 
   talkFont(persona) {
@@ -3833,9 +3850,11 @@ export class Renderer {
 
   // Minimal ending: dim the scene, keep the final state visible, centred text.
   drawResult(card) {
+    if (card.series) { this.drawSeries(card.series); return; }
     const { ctx } = this;
     const k = ease(clamp01(card.t / 0.3));
     this.dim(0.55 * k);
+    drawFireworks(ctx, card.fireworks, card.t);
     ctx.globalAlpha = k;
     const cx = VIEW_W / 2;
     let y = 420;
@@ -3853,6 +3872,58 @@ export class Renderer {
       if (card.stats.cta) this.text(card.stats.cta, cx, y + 50 + card.stats.lines.length * 20 + 52, { size: 15, align: 'center', color: PALETTE.text, outline: 4, spacing: 1.4 });
     }
     ctx.globalAlpha = 1;
+  }
+
+  // After a race of a series: the standings, then on the last day the champion.
+  // Everything stays left of the app's buttons and above its caption (see drawSafeArea).
+  static SERIES = { x: 60, y: 196, w: 420, h: 46, step: 52, cta: 646 };
+
+  drawSeries(s) {
+    const { ctx } = this, S = Renderer.SERIES, cx = VIEW_W / 2;
+    const k = ease(clamp01(s.t / 0.25));
+    this.dim(s.champion ? 0.92 : 0.55 + 0.37 * k);
+    if (s.fireworks) drawFireworks(ctx, s.fireworks, s.t);
+    ctx.globalAlpha = k;
+    if (s.champion) this.drawChampion(s.champion, s.t);
+    else {
+      this.text(s.title, cx, 162, { size: 34, align: 'center', outline: 5, spacing: 1.2 });
+      // Climbing rows pass over the ones they overtake.
+      for (const r of [...s.rows].sort((a, b) => a.up - b.up)) this.drawSeriesRow(r, S.x, S.y + r.place * S.step, S.w, S.h);
+    }
+    if (s.cta) {
+      ctx.fillStyle = PALETTE.ink; ctx.fillRect(S.x - 2, S.cta - 2, S.w + 4, 52);
+      ctx.fillStyle = PALETTE.wall; ctx.fillRect(S.x, S.cta, S.w, 48);
+      this.text(s.cta, cx, S.cta + 25, { size: 28, align: 'center', color: PALETTE.ink, spacing: 0.8 });
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  drawSeriesRow(r, x, y, w, h) {
+    const { ctx } = this, mid = y + h / 2;
+    ctx.fillStyle = PALETTE.ink; ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+    ctx.fillStyle = PALETTE.hudBg; ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = r.color; ctx.fillRect(x, y, 5, h);
+    this.text(String(Math.round(r.place) + 1), x + 26, mid + 1, { size: 20, family: FONT_MONO, weight: 600, align: 'center', color: PALETTE.muted });
+    this.drawPortrait(r, x + 64, mid + (r.crown || r.hat ? 5 : 0), 30, 0);
+    this.text(r.name, x + 94, mid + 1, { size: 27, spacing: 1 });
+    if (r.settled && r.up) {
+      const ax = x + 214, d = r.up > 0 ? 1 : -1;
+      ctx.fillStyle = d > 0 ? '#80e7a2' : '#f4a3a9';
+      ctx.beginPath(); ctx.moveTo(ax - 7, mid + 5 * d); ctx.lineTo(ax + 7, mid + 5 * d); ctx.lineTo(ax, mid - 6 * d); ctx.closePath(); ctx.fill();
+      this.text(String(Math.abs(r.up)), ax + 13, mid + 1, { size: 20, color: ctx.fillStyle });
+    }
+    if (r.gain) this.text(`+${r.gain}`, x + w - 74, mid + 1, { size: 24, align: 'right', color: '#ffca54' });
+    this.text(String(r.points), x + w - 18, mid + 1, { size: 26, family: FONT_MONO, weight: 600, align: 'right' });
+  }
+
+  drawChampion(def, t) {
+    const cx = VIEW_W / 2, size = 150, y = 340;
+    this.drawPortrait({ ...def, crown: false, hat: false }, cx, y, size, t);
+    const land = clamp01(t / 0.35);
+    this.drawCrown(cx, y - size / 2 + 4 - 90 * (1 - land * land), size * 0.7);
+    this.text(def.name, cx, 478, { size: 74, align: 'center', color: def.color, outline: 6, spacing: 2 });
+    this.text(def.title, cx, 536, { size: 34, align: 'center', outline: 5, spacing: 1.4 });
+    if (def.line) this.text(def.line, cx, 576, { size: 20, family: FONT_MONO, weight: 600, align: 'center', color: PALETTE.muted });
   }
 
   drawSafeArea() {
